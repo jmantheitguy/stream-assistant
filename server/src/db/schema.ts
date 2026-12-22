@@ -16,6 +16,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core'
@@ -116,7 +117,12 @@ export const memberships = pgTable(
     role: roleEnum('role').notNull(),
     createdAt: created(),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.tenantId] })],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.tenantId] }),
+    // Each channel has exactly one owner, and each account owns at most one channel.
+    uniqueIndex('memberships_one_owner_per_tenant').on(t.tenantId).where(sql`${t.role} = 'streamer'`),
+    uniqueIndex('memberships_one_owned_channel_per_user').on(t.userId).where(sql`${t.role} = 'streamer'`),
+  ],
 )
 
 export const personalities = pgTable('personalities', {

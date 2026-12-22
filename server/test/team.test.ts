@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
+import { eq } from 'drizzle-orm'
 import { db, schema } from '../src/db'
-import { Client, PASSWORD, makeUser, setupStreamer, signIn } from './helpers'
+import { Client, PASSWORD, makeUser, outbox, setupStreamer, signIn } from './helpers'
 
 const NEW_PASSWORD = ['another', 'long', 'pass', 'phrase'].join(' ')
 
@@ -159,6 +160,11 @@ test('any account can create one channel, which must bring its own AI key', asyn
   expect(r.status).toBe(201)
   solo.adopt((await r.json()) as Parameters<Client['adopt']>[0])
   expect((await solo.send('POST', '/api/channels', { name: 'again' })).status).toBe(409)
+  // Two requests at once still make only one channel.
+  await makeUser('quick@example.com', null)
+  const quick = await signIn('quick@example.com')
+  const both = await Promise.all([1, 2].map((n) => quick.send('POST', '/api/channels', { name: `quick${n}` })))
+  expect(both.map((x) => x.status).sort()).toEqual([201, 409])
   // The server's own key pays only for the administrator's channels.
   expect(await solo.getJson(solo.path('/credentials'))).toEqual([{ provider: 'openai', source: 'none', key_hint: null }])
   expect(await s.getJson(s.path('/credentials'))).toEqual([{ provider: 'openai', source: 'platform', key_hint: '0000' }])
@@ -170,4 +176,63 @@ test("another channel's owner cannot manage this channel's access", async () => 
   const rival = await signIn('rival@example.com')
   expect((await rival.request('GET', s.path('/members'))).status).toBe(404)
   expect((await rival.send('POST', s.path('/delegates'), { email: 'rival@example.com', role: 'manager' })).status).toBe(404)
+})
+
+async function userId(emailAddress: string) {
+  const [row] = await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, emailAddress))
+  return row!.id
+}
+
+test('the owner can hand the channel to a delegate and stays on as a manager', async () => {
+  const s = await setupStreamer()
+  await makeUser('heir@example.com', null)
+  await grant(s, 'heir@example.com', 'moderator')
+  const heirId = await userId('heir@example.com')
+  outbox.length = 0
+
+  const wrong = await s.send('POST', s.path('/transfer'), { user_id: heirId, password: 'not my password' })
+  expect(wrong.status).toBe(400)
+  const r = await s.send('POST', s.path('/transfer'), { user_id: heirId, password: PASSWORD })
+  expect(r.status).toBe(200)
+  expect(tenants((await r.json()) as Parameters<typeof tenants>[0])).toEqual([[s.tenantId, 'manager']])
+
+  const heir = await signIn('heir@example.com')
+  expect(tenants(await heir.getJson('/api/auth/me'))).toEqual([[s.tenantId, 'streamer']])
+  expect((await heir.request('GET', s.path('/members'))).status).toBe(200)
+  // Only the new owner is listed as owner; the old one is now a manager.
+  const team = await heir.getJson(s.path('/members'))
+  expect(team.members.map((x: { email: string; role: string }) => [x.email, x.role])).toEqual([
+    ['owner@example.com', 'manager'],
+    ['heir@example.com', 'streamer'],
+  ])
+  expect(outbox.map((x) => [x.to, x.subject])).toEqual([['heir@example.com', 'You now own ownerchan on Stream Assistant']])
+  // The old owner can no longer transfer it.
+  expect((await s.send('POST', s.path('/transfer'), { user_id: heirId, password: PASSWORD })).status).toBe(403)
+})
+
+test('a transfer needs a delegate of this channel who owns no channel yet', async () => {
+  const s = await setupStreamer()
+  const otherChannel = await makeUser('busy@example.com', 'streamer')
+  await grant(s, 'busy@example.com', 'manager')
+  await makeUser('stranger@example.com', null)
+  const busy = await userId('busy@example.com')
+
+  expect((await s.send('POST', s.path('/transfer'), { user_id: busy, password: PASSWORD })).status).toBe(409)
+  expect((await s.send('POST', s.path('/transfer'), { user_id: await userId('stranger@example.com'), password: PASSWORD })).status).toBe(404)
+  expect((await s.send('POST', s.path('/transfer'), { user_id: await userId('owner@example.com'), password: PASSWORD })).status).toBe(404)
+  // Nothing changed.
+  const team = await s.getJson(s.path('/members'))
+  expect(team.members.map((x: { role: string }) => x.role)).toEqual(['streamer', 'manager'])
+  const b = await signIn('busy@example.com')
+  expect(tenants(await b.getJson('/api/auth/me'))).toEqual([
+    [otherChannel, 'streamer'],
+    [s.tenantId, 'manager'],
+  ])
+  // A manager cannot transfer, and a platform admin cannot transfer a channel they do not own.
+  expect((await b.send('POST', s.path('/transfer'), { user_id: busy, password: PASSWORD })).status).toBe(404)
+  const [a] = await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, 'owner@example.com'))
+  await db.insert(schema.memberships).values({ userId: a!.id, tenantId: otherChannel, role: 'moderator' })
+  await makeUser('helper@example.com', 'moderator', otherChannel)
+  const helper = await userId('helper@example.com')
+  expect((await s.send('POST', `/api/tenants/${otherChannel}/transfer`, { user_id: helper, password: PASSWORD })).status).toBe(403)
 })

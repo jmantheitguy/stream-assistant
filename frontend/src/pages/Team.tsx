@@ -1,7 +1,7 @@
 import { Check, Copy, MailPlus, UserPlus } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Badge, Button, Card, EmptyState, Notice, PageHeader, SelectField, TextField } from '../components/ui'
-import { api, fullTime, roleLabel, timeAgo, type Role } from '../lib/api'
+import { api, fullTime, roleLabel, timeAgo, type Me, type Role } from '../lib/api'
 import { useAuth, useTenantPath } from '../lib/auth'
 
 interface Member {
@@ -71,6 +71,62 @@ function ConfirmButton({ label, confirm, onConfirm }: { label: string; confirm: 
     >
       {armed ? confirm : label}
     </Button>
+  )
+}
+
+/** Hands the channel to someone already on the team. The owner confirms with their password. */
+function TransferCard({ delegates }: { delegates: Member[] }) {
+  const path = useTenantPath()
+  const { signedIn } = useAuth()
+  const [target, setTarget] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const chosen = delegates.find((d) => d.user_id === target)
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const password = String(new FormData(e.currentTarget).get('password'))
+    setBusy(true)
+    setError('')
+    try {
+      // The dashboard follows the new role: this page is owner-only, so it returns to the overview.
+      signedIn(await api<Me>('POST', path('/transfer'), { user_id: target, password }))
+    } catch (err) {
+      setError((err as Error).message)
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card
+      title="Transfer ownership"
+      description="Make someone on your team the owner. They take over the AI keys, Twitch connections, and who has access. You stay on as a manager."
+    >
+      {!delegates.length ? (
+        <p className="text-[13px] text-muted">Give someone access first. You can only transfer the channel to a person on your team.</p>
+      ) : (
+        <form onSubmit={submit} className="grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-start">
+          <SelectField label="New owner" value={target} onChange={(e) => setTarget(e.target.value)} required>
+            <option value="" disabled>Choose a person</option>
+            {delegates.map((d) => (
+              <option key={d.user_id} value={d.user_id}>
+                {d.display_name} ({d.email})
+              </option>
+            ))}
+          </SelectField>
+          <TextField label="Your password" name="password" type="password" required autoComplete="current-password" />
+          <Button type="submit" variant="danger" disabled={busy || !target} className="sm:mt-[26px]">
+            {busy ? 'Transferring…' : 'Transfer channel'}
+          </Button>
+        </form>
+      )}
+      {chosen && !error && (
+        <p className="mt-3 text-xs text-muted">
+          {chosen.display_name} becomes the owner right away. Only they can transfer it back. If they already own a channel, the transfer is refused.
+        </p>
+      )}
+      {error && <div className="mt-4"><Notice tone="error">{error}</Notice></div>}
+    </Card>
   )
 }
 
@@ -217,6 +273,8 @@ export default function TeamPage() {
             </ul>
           )}
         </Card>
+
+        <TransferCard delegates={team.members.filter((m) => m.role !== 'streamer')} />
       </div>
     </>
   )

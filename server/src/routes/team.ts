@@ -6,9 +6,10 @@
 import { and, asc, eq, gt, isNull } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { auth } from '../auth'
 import { db, schema } from '../db'
 import { appUrl, message, sendEmail } from '../email'
-import { type AppEnv, HttpError, anyMember, audit, clientIp, ownerOnly, parseBody, requireAuth } from '../http'
+import { type AppEnv, HttpError, anyMember, audit, clientIp, isUniqueViolation, ownerOnly, parseBody, requireAuth } from '../http'
 import { hashToken, loginLimiter, newToken } from '../security'
 import { claimGrants, createChannel, createCredentialUser, email, me, newPassword, signIn } from './auth'
 
@@ -24,6 +25,7 @@ const ROLE_LABEL = { manager: 'Manager', moderator: 'Moderator' } as const
 const DelegateRole = z.enum(['manager', 'moderator'])
 const GrantBody = z.object({ email, role: DelegateRole })
 const RoleBody = z.object({ role: DelegateRole })
+const TransferBody = z.object({ user_id: z.uuid(), password: z.string().max(200) })
 
 async function delegate(tenantId: string, userId: string) {
   const [target] = await db
@@ -145,6 +147,52 @@ export const teamRoutes = new Hono<AppEnv>()
     return c.body(null, 204)
   })
 
+  .post('/transfer', ownerOnly, async (c) => {
+    // Hands the channel, with its keys and Twitch connections, to someone who already has
+    // access. The old owner stays on as a manager. Needs the owner's password.
+    const body = await parseBody(c, TransferBody)
+    const { tenantId } = c.get('access')
+    const { user, session } = c.get('auth')
+    if (!(await loginLimiter.allow(`password:${user.id}`))) throw new HttpError(429, 'Too many attempts. Try again later.')
+    const [credential] = await db
+      .select({ hash: schema.account.password })
+      .from(schema.account)
+      .where(and(eq(schema.account.userId, user.id), eq(schema.account.providerId, 'credential')))
+    const ctx = await auth.$context
+    if (!credential?.hash || !(await ctx.password.verify({ hash: credential.hash, password: body.password }))) {
+      throw new HttpError(400, 'Your password is incorrect')
+    }
+    // Only the signed-in owner can transfer, even though platform admins pass ownerOnly.
+    const target = await db.transaction(async (tx) => {
+      const rows = await tx.select({ userId: m.userId, role: m.role }).from(m).where(eq(m.tenantId, tenantId)).for('update')
+      if (!rows.some((r) => r.userId === user.id && r.role === 'streamer')) throw new HttpError(403, 'Only the channel owner can transfer it')
+      const next = rows.find((r) => r.userId === body.user_id)
+      if (!next || next.role === 'streamer') throw new HttpError(404, 'Pick someone who already has access to this channel')
+      await tx.update(m).set({ role: 'manager' }).where(and(eq(m.tenantId, tenantId), eq(m.userId, user.id)))
+      await tx.update(m).set({ role: 'streamer' }).where(and(eq(m.tenantId, tenantId), eq(m.userId, body.user_id)))
+      const [person] = await tx.select({ name: schema.user.name, email: schema.user.email }).from(schema.user).where(eq(schema.user.id, body.user_id))
+      await audit(tx, 'channel.transferred', { actorUserId: user.id, tenantId, ip: clientIp(c), details: { to: person!.name, from_role: next.role } })
+      return person!
+    }).catch((err) => {
+      // A unique index keeps each account to one owned channel, even under concurrent requests.
+      if (isUniqueViolation(err)) throw new HttpError(409, 'That person already owns a channel. Each account can own one.')
+      throw err
+    })
+    const [channel] = await db.select({ name: schema.tenants.name }).from(schema.tenants).where(eq(schema.tenants.id, tenantId))
+    void sendEmail(
+      message(
+        target.email,
+        `You now own ${channel!.name} on Stream Assistant`,
+        [
+          `${user.name} transferred ${channel!.name} to you. You now control its AI keys, Twitch connections, and who has access.`,
+          `${user.name} stays on as a manager. You can change that on the Team access page.`,
+        ],
+        { label: 'Open Stream Assistant', url: appUrl() },
+      ),
+    )
+    return c.json(await me(user, session.token))
+  })
+
   .post('/leave', anyMember, async (c) => {
     // A delegate gives up their own access. Owners cannot leave their channel.
     const { tenantId } = c.get('access')
@@ -163,13 +211,16 @@ const ChannelBody = z.object({ name: z.string().trim().min(1).max(100) })
 export const channelRoutes = new Hono<AppEnv>().post('/', requireAuth, async (c) => {
   const body = await parseBody(c, ChannelBody)
   const { user, session } = c.get('auth')
-  await db.transaction(async (tx) => {
-    // Serialize per user, so two quick clicks cannot create two channels.
-    const owned = await tx.select({ tenantId: m.tenantId }).from(m).where(and(eq(m.userId, user.id), eq(m.role, 'streamer'))).for('update')
-    if (owned.length) throw new HttpError(409, 'You already have your own channel')
-    const tenantId = await createChannel(tx, user.id, body.name)
-    await audit(tx, 'channel.created', { actorUserId: user.id, tenantId, ip: clientIp(c) })
-  })
+  await db
+    .transaction(async (tx) => {
+      const tenantId = await createChannel(tx, user.id, body.name)
+      await audit(tx, 'channel.created', { actorUserId: user.id, tenantId, ip: clientIp(c) })
+    })
+    .catch((err) => {
+      // The one-owned-channel index also stops two quick clicks from making two channels.
+      if (isUniqueViolation(err)) throw new HttpError(409, 'You already have your own channel')
+      throw err
+    })
   return c.json(await me(user, session.token), 201)
 })
 

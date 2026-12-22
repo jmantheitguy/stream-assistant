@@ -1,0 +1,2 @@
+CREATE UNIQUE INDEX "memberships_one_owner_per_tenant" ON "memberships" USING btree ("tenant_id") WHERE "memberships"."role" = 'streamer';--> statement-breakpoint
+CREATE UNIQUE INDEX "memberships_one_owned_channel_per_user" ON "memberships" USING btree ("user_id") WHERE "memberships"."role" = 'streamer';

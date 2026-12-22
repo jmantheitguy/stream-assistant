@@ -85,6 +85,7 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 | `POST /auth/password` | signed in | Change password; needs the current one, signs out other devices, and emails a notice. |
 | `POST /auth/forgot-password`, `POST /auth/reset-password` | public | Email a one-hour, single-use reset link (same answer for unknown emails; 5 per address per hour), then set the new password and sign out every device. Tokens are stored hashed. Off without `RESEND_API_KEY`; `bun src/reset-link.ts <email>` prints a link instead. |
 | `GET /tenants/{id}/members`, `POST .../delegates`, `DELETE .../delegates/pending/{id}`, `PATCH|DELETE .../members/{user}` | owner | Who has access; grant by email (immediate for existing accounts, else a sign-up link; both emailed when email is on); change roles; remove. |
+| `POST /tenants/{id}/transfer` | owner | Hand the channel, with its keys and Twitch connections, to a delegate who owns no channel; needs the owner's password. The old owner becomes a manager. |
 | `POST /tenants/{id}/leave` | manager, moderator | Give up your own access. |
 | `POST /channels` | signed in | Create the channel you own (one per account). |
 | `GET /invites/{token}`, `POST .../accept`, `POST .../accept-new` | public / signed in | Sign-up link: create the account for the invited email, or join with it. |

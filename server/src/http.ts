@@ -111,3 +111,9 @@ export async function audit(
     details: entry.details ?? {},
   })
 }
+
+/** True when a query failed on a unique index, such as the one-owner rules on memberships. */
+export function isUniqueViolation(err: unknown): boolean {
+  for (let e = err; e instanceof Error; e = e.cause) if ((e as { code?: string }).code === '23505') return true
+  return false
+}
