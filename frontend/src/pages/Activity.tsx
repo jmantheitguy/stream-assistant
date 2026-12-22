@@ -1,7 +1,7 @@
 import { History } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Card, EmptyState, PageHeader } from '../components/ui'
-import { api, fullTime, timeAgo } from '../lib/api'
+import { api, fullTime, roleLabel, timeAgo, type Role } from '../lib/api'
 import { useTenantPath } from '../lib/auth'
 
 interface AuditEntry {
@@ -23,6 +23,14 @@ const labels: Record<string, string> = {
   'playground.cleared': 'Playground cleared',
   'twitch.connected': 'Twitch account connected',
   'twitch.disconnected': 'Twitch account disconnected',
+  'member.granted': 'Access granted',
+  'member.grant_cancelled': 'Pending access cancelled',
+  'member.joined': 'Joined the channel',
+  'member.role_changed': 'Role changed',
+  'member.removed': 'Access removed',
+  'member.left': 'Left the channel',
+  'channel.created': 'Channel created',
+  'auth.password_changed': 'Password changed',
 }
 
 /** A one-line, human summary of the details that matter for each event. */
@@ -30,6 +38,12 @@ function summary(e: AuditEntry): string | null {
   const d = e.details
   if (e.action.startsWith('twitch.')) return [d.kind === 'bot' ? 'Chatbot' : 'Channel', d.login].filter(Boolean).join(' · ')
   if (e.action.startsWith('credential.')) return String(d.provider ?? '')
+  const role = (r: unknown) => roleLabel[r as Role] ?? String(r ?? '')
+  if (e.action === 'member.granted') return `${d.email} · ${role(d.role)}${d.pending ? ' · waiting for sign-up' : ''}`
+  if (e.action === 'member.grant_cancelled') return String(d.email ?? '')
+  if (e.action === 'member.joined') return role(d.role)
+  if (e.action === 'member.role_changed') return `${d.name} · ${role(d.from)} → ${role(d.to)}`
+  if (e.action === 'member.removed') return String(d.name ?? '')
   if (e.action === 'ai_settings.updated') return `${d.provider} · ${d.model}`
   if (e.action === 'budget.updated') {
     const a = d.after as Record<string, unknown> | undefined

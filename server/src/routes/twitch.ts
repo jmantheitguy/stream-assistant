@@ -4,7 +4,7 @@ import { and, eq, lt } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { config } from '../config'
 import { db, schema } from '../db'
-import { type AppEnv, HttpError, audit, clientIp, moderatorOrStreamer, requireAuth, streamerOnly } from '../http'
+import { type AppEnv, HttpError, audit, clientIp, anyMember, requireAuth, ownerOnly } from '../http'
 import { log } from '../log'
 import { decryptSecret, hashToken, newToken } from '../security'
 import * as oauth from '../twitch/oauth'
@@ -40,7 +40,7 @@ const findConnection = async (tenantId: string, kind: oauth.Kind) =>
 
 /** Routes under /api/tenants/:tenantId/twitch. */
 export const tenantTwitchRoutes = new Hono<AppEnv>()
-  .get('/', moderatorOrStreamer, async (c) => {
+  .get('/', anyMember, async (c) => {
     const rows = await db.select().from(t).where(eq(t.tenantId, c.get('access').tenantId))
     const b = rows.find((r) => r.kind === 'broadcaster')
     const bot = rows.find((r) => r.kind === 'bot')
@@ -54,7 +54,7 @@ export const tenantTwitchRoutes = new Hono<AppEnv>()
     })
   })
 
-  .post('/:kind/connect', streamerOnly, async (c) => {
+  .post('/:kind/connect', ownerOnly, async (c) => {
     // Returns the Twitch URL to send the browser to. The state is tied to this login session.
     const kind = kindParam(c.req.param('kind'))
     const state = newToken()
@@ -76,7 +76,7 @@ export const tenantTwitchRoutes = new Hono<AppEnv>()
     return c.json({ authorize_url: url })
   })
 
-  .post('/:kind/check', streamerOnly, async (c) => {
+  .post('/:kind/check', ownerOnly, async (c) => {
     // Refreshes the token if needed and asks Twitch whether it is still valid.
     const kind = kindParam(c.req.param('kind'))
     const { tenantId } = c.get('access')
@@ -89,7 +89,7 @@ export const tenantTwitchRoutes = new Hono<AppEnv>()
     return c.json(connectionOut(kind, await findConnection(tenantId, kind)))
   })
 
-  .delete('/:kind', streamerOnly, async (c) => {
+  .delete('/:kind', ownerOnly, async (c) => {
     const kind = kindParam(c.req.param('kind'))
     const { tenantId } = c.get('access')
     const connection = await findConnection(tenantId, kind)

@@ -15,6 +15,13 @@
       "when": 1797955956137,
       "tag": "0001_seed_model_prices",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797961748857,
+      "tag": "0002_delegates",
+      "breakpoints": true
     }
   ]
 }

@@ -3,7 +3,7 @@
 // a CSRF token, and the response shape the dashboard uses.
 
 import { APIError } from 'better-auth'
-import { asc, count, eq, sql } from 'drizzle-orm'
+import { and, asc, count, eq, gt, isNull, sql } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
 import { auth } from '../auth'
@@ -12,30 +12,86 @@ import { db, schema } from '../db'
 import { type AppEnv, HttpError, audit, clientIp, parseBody, requireAuth } from '../http'
 import { csrfFor, loginLimiter, safeEqual } from '../security'
 
-const email = z
+export const email = z
   .string()
   .trim()
   .toLowerCase()
   .pipe(z.email({ message: 'Enter a valid email address' }))
   .refine((v) => v.length <= 254)
 
+export const newPassword = z.string().min(12, 'Use at least 12 characters').max(200)
+
 const SetupBody = z.object({
   setup_token: z.string(),
   email,
-  password: z.string().min(12).max(200),
+  password: newPassword,
   display_name: z.string().min(1).max(100),
   channel_name: z.string().min(1).max(100),
 })
 
 const LoginBody = z.object({ email, password: z.string().max(200) })
 
-async function me(user: { id: string; email: string; name: string; isPlatformAdmin?: boolean | null }, sessionToken: string) {
+const PasswordBody = z.object({ current_password: z.string().max(200), new_password: newPassword })
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+/** Inserts a Better Auth user with an email-and-password account. */
+export async function createCredentialUser(
+  tx: Tx,
+  input: { email: string; name: string; password: string; isPlatformAdmin?: boolean },
+): Promise<string> {
+  const passwordHash = await (await auth.$context).password.hash(input.password)
+  const userId = crypto.randomUUID()
+  await tx.insert(schema.user).values({ id: userId, email: input.email, name: input.name, isPlatformAdmin: !!input.isPlatformAdmin })
+  await tx
+    .insert(schema.account)
+    .values({ id: crypto.randomUUID(), userId, accountId: userId, providerId: 'credential', password: passwordHash })
+  return userId
+}
+
+/** Creates a channel with default settings, owned by `userId`. */
+export async function createChannel(tx: Tx, userId: string, name: string): Promise<string> {
+  const [tenant] = await tx.insert(schema.tenants).values({ name }).returning()
+  await tx.insert(schema.memberships).values({ userId, tenantId: tenant!.id, role: 'streamer' })
+  await tx.insert(schema.personalities).values({ tenantId: tenant!.id })
+  await tx.insert(schema.aiSettings).values({ tenantId: tenant!.id })
+  await tx.insert(schema.budgetSettings).values({ tenantId: tenant!.id })
+  return tenant!.id
+}
+
+/**
+ * Turns pending access granted to this email into memberships. Runs when the account is
+ * created and at each sign-in, so a grant made before the account existed is never lost.
+ */
+export async function claimGrants(tx: Tx | typeof db, userId: string, emailAddress: string, ip: string | null): Promise<void> {
+  const i = schema.invites
+  const pending = await tx
+    .select()
+    .from(i)
+    .where(and(eq(i.email, emailAddress), isNull(i.acceptedAt), gt(i.expiresAt, new Date())))
+  for (const grant of pending) {
+    const joined = await tx
+      .insert(schema.memberships)
+      .values({ userId, tenantId: grant.tenantId, role: grant.role })
+      .onConflictDoNothing()
+      .returning({ tenantId: schema.memberships.tenantId })
+    await tx.update(i).set({ acceptedBy: userId, acceptedAt: new Date() }).where(eq(i.id, grant.id))
+    if (joined.length) await audit(tx, 'member.joined', { actorUserId: userId, tenantId: grant.tenantId, ip, details: { role: grant.role } })
+  }
+}
+
+/** Copies Better Auth's Set-Cookie headers onto this response. */
+const forwardCookies = (c: Context<AppEnv>, headers: Headers) => {
+  for (const cookie of headers.getSetCookie()) c.header('Set-Cookie', cookie, { append: true })
+}
+
+export async function me(user: { id: string; email: string; name: string; isPlatformAdmin?: boolean | null }, sessionToken: string) {
   const rows = await db
     .select({ tenant_id: schema.memberships.tenantId, tenant_name: schema.tenants.name, role: schema.memberships.role })
     .from(schema.memberships)
     .innerJoin(schema.tenants, eq(schema.tenants.id, schema.memberships.tenantId))
     .where(eq(schema.memberships.userId, user.id))
-    .orderBy(asc(schema.tenants.createdAt))
+    .orderBy(asc(schema.memberships.createdAt))
   return {
     id: user.id,
     email: user.email,
@@ -47,13 +103,13 @@ async function me(user: { id: string; email: string; name: string; isPlatformAdm
 }
 
 /** Signs in through Better Auth and copies its session cookie onto this response. */
-async function signIn(c: Context<AppEnv>, emailAddress: string, password: string) {
+export async function signIn(c: Context<AppEnv>, emailAddress: string, password: string) {
   const { headers, response } = await auth.api.signInEmail({
     body: { email: emailAddress, password, rememberMe: true },
     headers: c.req.raw.headers,
     returnHeaders: true,
   })
-  for (const cookie of headers.getSetCookie()) c.header('Set-Cookie', cookie, { append: true })
+  forwardCookies(c, headers)
   return response
 }
 
@@ -69,23 +125,14 @@ export const authRoutes = new Hono<AppEnv>()
     if (!loginLimiter.allow(`setup:${ip ?? 'unknown'}`)) throw new HttpError(429, 'Too many attempts. Try again later.')
     if (!config.SETUP_TOKEN || !safeEqual(body.setup_token, config.SETUP_TOKEN)) throw new HttpError(403, 'Invalid setup token')
 
-    const passwordHash = await (await auth.$context).password.hash(body.password)
     await db.transaction(async (tx) => {
       // Serialize concurrent setup attempts so only one can create the first account.
       await tx.execute(sql`select pg_advisory_xact_lock(4242001)`)
       const [existing] = await tx.select({ n: count() }).from(schema.user)
       if (existing!.n > 0) throw new HttpError(409, 'Setup has already been completed')
-      const userId = crypto.randomUUID()
-      await tx.insert(schema.user).values({ id: userId, email: body.email, name: body.display_name, isPlatformAdmin: true })
-      await tx
-        .insert(schema.account)
-        .values({ id: crypto.randomUUID(), userId, accountId: userId, providerId: 'credential', password: passwordHash })
-      const [tenant] = await tx.insert(schema.tenants).values({ name: body.channel_name }).returning()
-      await tx.insert(schema.memberships).values({ userId, tenantId: tenant!.id, role: 'streamer' })
-      await tx.insert(schema.personalities).values({ tenantId: tenant!.id })
-      await tx.insert(schema.aiSettings).values({ tenantId: tenant!.id })
-      await tx.insert(schema.budgetSettings).values({ tenantId: tenant!.id })
-      await audit(tx, 'auth.setup_completed', { actorUserId: userId, tenantId: tenant!.id, ip })
+      const userId = await createCredentialUser(tx, { email: body.email, name: body.display_name, password: body.password, isPlatformAdmin: true })
+      const tenantId = await createChannel(tx, userId, body.channel_name)
+      await audit(tx, 'auth.setup_completed', { actorUserId: userId, tenantId, ip })
     })
     const session = await signIn(c, body.email, body.password)
     return c.json(await me(session.user, session.token))
@@ -100,6 +147,7 @@ export const authRoutes = new Hono<AppEnv>()
     try {
       const session = await signIn(c, body.email, body.password)
       await audit(db, 'auth.login', { actorUserId: session.user.id, ip })
+      await claimGrants(db, session.user.id, session.user.email, ip)
       return c.json(await me(session.user, session.token))
     } catch (err) {
       if (!(err instanceof APIError)) throw err
@@ -112,8 +160,29 @@ export const authRoutes = new Hono<AppEnv>()
   .post('/logout', requireAuth, async (c) => {
     // Deletes the session row, so a copied cookie stops working too.
     const { headers } = await auth.api.signOut({ headers: c.req.raw.headers, returnHeaders: true })
-    for (const cookie of headers.getSetCookie()) c.header('Set-Cookie', cookie, { append: true })
+    forwardCookies(c, headers)
     return c.body(null, 204)
+  })
+
+  .post('/password', requireAuth, async (c) => {
+    const body = await parseBody(c, PasswordBody)
+    const { user, session } = c.get('auth')
+    if (!loginLimiter.allow(`password:${user.id}`)) throw new HttpError(429, 'Too many attempts. Try again later.')
+    let result: { headers: Headers; response: { token: string | null } }
+    try {
+      // Signs out every other device; this one gets a fresh session.
+      result = await auth.api.changePassword({
+        body: { currentPassword: body.current_password, newPassword: body.new_password, revokeOtherSessions: true },
+        headers: c.req.raw.headers,
+        returnHeaders: true,
+      })
+    } catch (err) {
+      if (err instanceof APIError) throw new HttpError(400, 'Your current password is incorrect')
+      throw err
+    }
+    forwardCookies(c, result.headers)
+    await audit(db, 'auth.password_changed', { actorUserId: user.id, tenantId: null, ip: clientIp(c) })
+    return c.json(await me(user, result.response.token ?? session.token))
   })
 
   .get('/me', requireAuth, async (c) => {

@@ -5,7 +5,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { type AIRequestRow, replyToChat } from '../ai/conversation'
 import { db, schema } from '../db'
-import { type AppEnv, audit, clientIp, parseBody, streamerOnly } from '../http'
+import { type AppEnv, audit, clientIp, editors, parseBody } from '../http'
 
 const MessageBody = z.object({
   author: z
@@ -38,7 +38,7 @@ export function requestStats(r: AIRequestRow | null) {
 const m = schema.chatMessages
 
 export const playgroundRoutes = new Hono<AppEnv>()
-  .post('/messages', streamerOnly, async (c) => {
+  .post('/messages', editors, async (c) => {
     const body = await parseBody(c, MessageBody)
     const outcome = await replyToChat({
       tenantId: c.get('access').tenantId,
@@ -56,7 +56,7 @@ export const playgroundRoutes = new Hono<AppEnv>()
     })
   })
 
-  .get('/messages', streamerOnly, async (c) => {
+  .get('/messages', editors, async (c) => {
     const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 100) || 100, 1), 500)
     const rows = await db
       .select({ message: m, request: schema.aiRequests })
@@ -77,7 +77,7 @@ export const playgroundRoutes = new Hono<AppEnv>()
     )
   })
 
-  .delete('/messages', streamerOnly, async (c) => {
+  .delete('/messages', editors, async (c) => {
     // Clears simulated chat history. Usage records stay, because they reflect real spending.
     const { tenantId } = c.get('access')
     await db.transaction(async (tx) => {

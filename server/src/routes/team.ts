@@ -1,0 +1,199 @@
+// Delegate access, like StreamElements managers. Every account is its own and may own one
+// channel; owners grant other accounts access to theirs by email. An existing account gets
+// access at once. Otherwise the grant waits, with a sign-up link only that email can use,
+// and is claimed when an account with that email is created or signs in.
+
+import { and, asc, eq, gt, isNull } from 'drizzle-orm'
+import { Hono } from 'hono'
+import { z } from 'zod'
+import { config } from '../config'
+import { db, schema } from '../db'
+import { type AppEnv, HttpError, anyMember, audit, clientIp, ownerOnly, parseBody, requireAuth } from '../http'
+import { hashToken, loginLimiter, newToken } from '../security'
+import { claimGrants, createChannel, createCredentialUser, email, me, newPassword, signIn } from './auth'
+
+const INVITE_TTL_MS = 14 * 24 * 3600 * 1000
+const i = schema.invites
+const m = schema.memberships
+
+const inviteUrl = (token: string) => `${config.PUBLIC_BASE_URL.replace(/\/+$/, '')}/invite/${token}`
+
+/** Roles an owner can grant. Ownership itself is never delegated. */
+const DelegateRole = z.enum(['manager', 'moderator'])
+const GrantBody = z.object({ email, role: DelegateRole })
+const RoleBody = z.object({ role: DelegateRole })
+
+async function delegate(tenantId: string, userId: string) {
+  const [target] = await db
+    .select({ role: m.role, name: schema.user.name })
+    .from(m)
+    .innerJoin(schema.user, eq(schema.user.id, m.userId))
+    .where(and(eq(m.tenantId, tenantId), eq(m.userId, userId)))
+  if (!target) throw new HttpError(404, 'Not found')
+  if (target.role === 'streamer') throw new HttpError(409, 'The channel owner’s access cannot be changed')
+  return target
+}
+
+/** Routes under /api/tenants/:tenantId. */
+export const teamRoutes = new Hono<AppEnv>()
+  .get('/members', ownerOnly, async (c) => {
+    const { tenantId } = c.get('access')
+    const members = await db
+      .select({ user_id: m.userId, display_name: schema.user.name, email: schema.user.email, role: m.role, joined_at: m.createdAt })
+      .from(m)
+      .innerJoin(schema.user, eq(schema.user.id, m.userId))
+      .where(eq(m.tenantId, tenantId))
+      .orderBy(asc(m.createdAt))
+    const pending = await db
+      .select({ id: i.id, email: i.email, role: i.role, created_at: i.createdAt, expires_at: i.expiresAt, created_by_name: schema.user.name })
+      .from(i)
+      .leftJoin(schema.user, eq(schema.user.id, i.createdBy))
+      .where(and(eq(i.tenantId, tenantId), isNull(i.acceptedAt), gt(i.expiresAt, new Date())))
+      .orderBy(asc(i.createdAt))
+    return c.json({ members, pending })
+  })
+
+  .post('/delegates', ownerOnly, async (c) => {
+    const body = await parseBody(c, GrantBody)
+    const { tenantId } = c.get('access')
+    const actor = c.get('auth').user
+    const details = { email: body.email, role: body.role }
+    const [existing] = await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, body.email))
+    if (existing) {
+      await db.transaction(async (tx) => {
+        const [current] = await tx.select({ role: m.role }).from(m).where(and(eq(m.tenantId, tenantId), eq(m.userId, existing.id)))
+        if (current) throw new HttpError(409, current.role === 'streamer' ? 'That’s the channel owner' : 'That account already has access. Change its role in the list.')
+        await tx.insert(m).values({ userId: existing.id, tenantId, role: body.role })
+        await audit(tx, 'member.granted', { actorUserId: actor.id, tenantId, ip: clientIp(c), details })
+      })
+      return c.json({ status: 'granted' }, 201)
+    }
+    const token = newToken()
+    const expiresAt = new Date(Date.now() + INVITE_TTL_MS)
+    await db.transaction(async (tx) => {
+      // A new grant for the same email replaces the old one, and its link.
+      await tx.delete(i).where(and(eq(i.tenantId, tenantId), eq(i.email, body.email), isNull(i.acceptedAt)))
+      await tx.insert(i).values({ tenantId, email: body.email, tokenHash: hashToken(token), role: body.role, createdBy: actor.id, expiresAt })
+      await audit(tx, 'member.granted', { actorUserId: actor.id, tenantId, ip: clientIp(c), details: { ...details, pending: true } })
+    })
+    return c.json({ status: 'pending', url: inviteUrl(token), expires_at: expiresAt }, 201)
+  })
+
+  .delete('/delegates/pending/:inviteId', ownerOnly, async (c) => {
+    const { tenantId } = c.get('access')
+    const inviteId = c.req.param('inviteId')
+    if (!z.uuid().safeParse(inviteId).success) throw new HttpError(404, 'Not found')
+    await db.transaction(async (tx) => {
+      const deleted = await tx
+        .delete(i)
+        .where(and(eq(i.id, inviteId), eq(i.tenantId, tenantId), isNull(i.acceptedAt)))
+        .returning({ email: i.email })
+      if (deleted.length) {
+        await audit(tx, 'member.grant_cancelled', { actorUserId: c.get('auth').user.id, tenantId, ip: clientIp(c), details: { email: deleted[0]!.email } })
+      }
+    })
+    return c.body(null, 204)
+  })
+
+  .patch('/members/:userId', ownerOnly, async (c) => {
+    const body = await parseBody(c, RoleBody)
+    const { tenantId } = c.get('access')
+    const userId = c.req.param('userId')
+    const target = await delegate(tenantId, userId)
+    await db.transaction(async (tx) => {
+      await tx.update(m).set({ role: body.role }).where(and(eq(m.tenantId, tenantId), eq(m.userId, userId)))
+      await audit(tx, 'member.role_changed', {
+        actorUserId: c.get('auth').user.id,
+        tenantId,
+        ip: clientIp(c),
+        details: { name: target.name, from: target.role, to: body.role },
+      })
+    })
+    return c.body(null, 204)
+  })
+
+  .delete('/members/:userId', ownerOnly, async (c) => {
+    const { tenantId } = c.get('access')
+    const userId = c.req.param('userId')
+    const target = await delegate(tenantId, userId)
+    await db.transaction(async (tx) => {
+      await tx.delete(m).where(and(eq(m.tenantId, tenantId), eq(m.userId, userId)))
+      await audit(tx, 'member.removed', { actorUserId: c.get('auth').user.id, tenantId, ip: clientIp(c), details: { name: target.name } })
+    })
+    return c.body(null, 204)
+  })
+
+  .post('/leave', anyMember, async (c) => {
+    // A delegate gives up their own access. Owners cannot leave their channel.
+    const { tenantId } = c.get('access')
+    const { user, session } = c.get('auth')
+    await delegate(tenantId, user.id)
+    await db.transaction(async (tx) => {
+      await tx.delete(m).where(and(eq(m.tenantId, tenantId), eq(m.userId, user.id)))
+      await audit(tx, 'member.left', { actorUserId: user.id, tenantId, ip: clientIp(c) })
+    })
+    return c.json(await me(user, session.token))
+  })
+
+const ChannelBody = z.object({ name: z.string().trim().min(1).max(100) })
+
+/** POST /api/channels: any account can create the one channel it owns. */
+export const channelRoutes = new Hono<AppEnv>().post('/', requireAuth, async (c) => {
+  const body = await parseBody(c, ChannelBody)
+  const { user, session } = c.get('auth')
+  await db.transaction(async (tx) => {
+    // Serialize per user, so two quick clicks cannot create two channels.
+    const owned = await tx.select({ tenantId: m.tenantId }).from(m).where(and(eq(m.userId, user.id), eq(m.role, 'streamer'))).for('update')
+    if (owned.length) throw new HttpError(409, 'You already have your own channel')
+    const tenantId = await createChannel(tx, user.id, body.name)
+    await audit(tx, 'channel.created', { actorUserId: user.id, tenantId, ip: clientIp(c) })
+  })
+  return c.json(await me(user, session.token), 201)
+})
+
+const INVALID = 'This invite link is invalid, was already used, or has expired. Ask the streamer for a new one.'
+
+async function findInvite(token: string) {
+  const [invite] = await db
+    .select({ invite: i, tenant_name: schema.tenants.name, invited_by: schema.user.name })
+    .from(i)
+    .innerJoin(schema.tenants, eq(schema.tenants.id, i.tenantId))
+    .leftJoin(schema.user, eq(schema.user.id, i.createdBy))
+    .where(and(eq(i.tokenHash, hashToken(token)), isNull(i.acceptedAt), gt(i.expiresAt, new Date())))
+  if (!invite) throw new HttpError(404, INVALID)
+  return invite
+}
+
+const NewAccountBody = z.object({ display_name: z.string().trim().min(1).max(100), password: newPassword })
+
+/** Public routes under /api/invites, opened from a sign-up link. */
+export const inviteRoutes = new Hono<AppEnv>()
+  .get('/:token', async (c) => {
+    const { invite, tenant_name, invited_by } = await findInvite(c.req.param('token'))
+    return c.json({ tenant_id: invite.tenantId, tenant_name, invited_by, role: invite.role, email: invite.email, expires_at: invite.expiresAt })
+  })
+
+  .post('/:token/accept', requireAuth, async (c) => {
+    // For someone who made an account with this email some other way and is signed in.
+    const { user, session } = c.get('auth')
+    const { invite } = await findInvite(c.req.param('token'))
+    if (invite.email !== user.email.toLowerCase()) throw new HttpError(403, `This invite is for ${invite.email}. Sign in with that account.`)
+    await db.transaction((tx) => claimGrants(tx, user.id, user.email.toLowerCase(), clientIp(c)))
+    return c.json(await me(user, session.token))
+  })
+
+  .post('/:token/accept-new', async (c) => {
+    // Creates the account for the invited email, claims every grant for it, and signs in.
+    const body = await parseBody(c, NewAccountBody)
+    const ip = clientIp(c)
+    if (!loginLimiter.allow(`invite:${ip ?? 'unknown'}`)) throw new HttpError(429, 'Too many attempts. Try again later.')
+    const { invite } = await findInvite(c.req.param('token'))
+    await db.transaction(async (tx) => {
+      const [existing] = await tx.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, invite.email))
+      if (existing) throw new HttpError(409, 'An account with this email already exists. Sign in instead.')
+      const userId = await createCredentialUser(tx, { email: invite.email, name: body.display_name, password: body.password })
+      await claimGrants(tx, userId, invite.email, ip)
+    })
+    const session = await signIn(c, invite.email, body.password)
+    return c.json(await me(session.user, session.token))
+  })

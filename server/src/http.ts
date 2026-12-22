@@ -8,7 +8,7 @@ import { auth, type AuthSession } from './auth'
 import { db, schema } from './db'
 import { csrfFor, safeEqual } from './security'
 
-export type Role = 'streamer' | 'moderator'
+export type Role = 'streamer' | 'manager' | 'moderator'
 
 export interface TenantAccess {
   tenantId: string
@@ -91,8 +91,12 @@ export function requireTenantRole(...allowed: Role[]): MiddlewareHandler<AppEnv>
   })
 }
 
-export const streamerOnly = requireTenantRole('streamer')
-export const moderatorOrStreamer = requireTenantRole('streamer', 'moderator')
+/** The channel owner: API keys, Twitch connections, and who has access. */
+export const ownerOnly = requireTenantRole('streamer')
+/** Owner and managers: personality, AI and budget settings, playground, activity log. */
+export const editors = requireTenantRole('streamer', 'manager')
+/** Everyone with access, including read-only moderators. */
+export const anyMember = requireTenantRole('streamer', 'manager', 'moderator')
 
 export async function audit(
   tx: Pick<typeof db, 'insert'>,

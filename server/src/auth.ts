@@ -19,9 +19,9 @@ export const auth = betterAuth({
   emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 12, maxPasswordLength: 200 },
   user: { additionalFields: { isPlatformAdmin: { type: 'boolean', defaultValue: false, input: false } } },
   session: { expiresIn: config.SESSION_TTL_HOURS * 3600 },
-  // Sign-in and sign-out go through /api/auth/login and /logout, which add rate limits,
-  // audit entries, and the dashboard's response shape.
-  disabledPaths: ['/sign-in/email', '/sign-up/email', '/sign-out'],
+  // Sign-in, sign-out, and password changes go through /api/auth/login, /logout, and
+  // /password, which add rate limits, audit entries, and the dashboard's response shape.
+  disabledPaths: ['/sign-in/email', '/sign-up/email', '/sign-out', '/change-password'],
   advanced: {
     useSecureCookies: config.COOKIE_SECURE,
     cookiePrefix: 'sa',

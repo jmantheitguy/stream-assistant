@@ -70,7 +70,9 @@ export const fullTime = (iso: string) => new Date(iso).toLocaleString()
 
 export const num = (value: number | null | undefined) => (value == null ? '–' : value.toLocaleString())
 
-export type Role = 'streamer' | 'moderator'
+export type Role = 'streamer' | 'manager' | 'moderator'
+
+export const roleLabel: Record<Role, string> = { streamer: 'Owner', manager: 'Manager', moderator: 'Moderator' }
 
 export interface Me {
   id: string

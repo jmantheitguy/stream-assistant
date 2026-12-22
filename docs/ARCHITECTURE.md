@@ -23,6 +23,7 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 | Services | One app service plus Postgres | Meets the MVP's load with the lowest cost and fewest moving parts. Redis or workers only when measurements justify them. |
 | Server stack | Bun, Hono, Drizzle ORM, postgres.js, TypeScript | One language with the dashboard; Bun starts fast and idles at about 50 MB, which keeps a small Railway container cheap. Drizzle generates plain SQL migrations. |
 | Authentication | [Better Auth](https://www.better-auth.com) with email and password; public sign-up disabled | Maintained library for users, password hashing, and sessions, with room for Sign in with Twitch later. Custom `/api/auth/setup`, `/login`, and `/logout` wrap it to add the setup token, rate limits, audit entries, and the dashboard's response shape; Better Auth's own sign-in, sign-up, and sign-out endpoints are disabled. |
+| Delegate access | Like StreamElements managers: every account is its own and may own one channel; owners grant others access by email as manager (edits settings) or moderator (reads). | One login can run several channels from a switcher. Keys, Twitch connections, and access stay with the owner. The server's own AI keys only pay for channels a platform admin owns, so new channels bring their own. |
 | Sessions | Better Auth sessions in Postgres, signed HttpOnly SameSite=Lax cookie plus CSRF header | Revocable on logout, nothing secret reachable from JavaScript. The CSRF token is an HMAC of the session token, so nothing extra is stored. |
 | Passwords | scrypt (Better Auth default) | Memory-hard and OWASP-listed. |
 | Secret storage | AES-256-GCM with `ENCRYPTION_KEY` | Provider keys and Twitch tokens are encrypted at rest; the key lives only in Railway variables. |
@@ -56,7 +57,8 @@ Every streamer-owned table has `tenant_id`, and every query filters on it. Acces
 | --- | --- |
 | `tenants` | A streamer's channel workspace. |
 | `user`, `account`, `session`, `verification` | Better Auth's tables: dashboard accounts (`is_platform_admin` added), password hashes, and login sessions. |
-| `memberships` | Each user's role per tenant (`streamer`, `moderator`). |
+| `memberships` | Each user's role per tenant: `streamer` (owner), `manager`, or `moderator`. An account owns at most one tenant and can be a delegate in any number. |
+| `invites` | Access granted to an email with no account yet: role, a hash of the sign-up link's token, 14-day expiry. Claimed when that email signs up or signs in. |
 | `personalities` | Name, persona, lore, style, humor, length, language, phrases, boundaries, knowledge, pronunciations. |
 | `ai_settings` | Provider, model, fallback, max output and input tokens, reasoning effort, timeout, retries, context size. |
 | `budget_settings` | Monthly and daily caps, hourly request limit, chat cutoff percentage. |
@@ -80,6 +82,12 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 | `GET /health/live`, `GET /health/ready` | public | Liveness, and readiness including the database. |
 | `GET /auth/setup-status`, `POST /auth/setup` | public, setup token | Create the first admin and channel, once. |
 | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | public / signed in | Sessions; `me` returns the CSRF token and memberships. Other `/auth/*` paths are Better Auth's, such as `get-session`. |
+| `POST /auth/password` | signed in | Change password; needs the current one and signs out other devices. |
+| `GET /tenants/{id}/members`, `POST .../delegates`, `DELETE .../delegates/pending/{id}`, `PATCH|DELETE .../members/{user}` | owner | Who has access; grant by email (immediate for existing accounts, else a sign-up link); change roles; remove. |
+| `POST /tenants/{id}/leave` | manager, moderator | Give up your own access. |
+| `POST /channels` | signed in | Create the channel you own (one per account). |
+| `GET /invites/{token}`, `POST .../accept`, `POST .../accept-new` | public / signed in | Sign-up link: create the account for the invited email, or join with it. |
+| `GET /tenants/{id}/ai-status` | moderator | Whether replies can run, without key details. |
 | `GET|PUT /tenants/{id}/personality` | moderator reads, streamer writes | Personality. |
 | `GET|PUT /tenants/{id}/ai-settings`, `POST .../ai-settings/test` | streamer | Model settings; test checks key and model access. |
 | `GET|PUT /tenants/{id}/budget` | moderator reads, streamer writes | Spending limits; changes are audited with before and after values. |

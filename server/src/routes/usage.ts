@@ -5,7 +5,7 @@ import { Hono } from 'hono'
 import { COST, dayStart, monthStart, period } from '../ai/budget'
 import { fromMicros, toMicros } from '../ai/pricing'
 import { db, schema } from '../db'
-import { type AppEnv, moderatorOrStreamer, streamerOnly } from '../http'
+import { type AppEnv, anyMember, editors } from '../http'
 
 const r = schema.aiRequests
 const ok = sql`${r.status} = 'succeeded'`
@@ -34,7 +34,7 @@ async function totals(tenantId: string, since: Date) {
 }
 
 export const usageRoutes = new Hono<AppEnv>()
-  .get('/usage/summary', moderatorOrStreamer, async (c) => {
+  .get('/usage/summary', anyMember, async (c) => {
     const { tenantId } = c.get('access')
     const now = new Date()
     const today = await totals(tenantId, dayStart(now))
@@ -87,7 +87,7 @@ export const usageRoutes = new Hono<AppEnv>()
     })
   })
 
-  .get('/usage/requests', moderatorOrStreamer, async (c) => {
+  .get('/usage/requests', anyMember, async (c) => {
     const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 50) || 50, 1), 200)
     const rows = await db.select().from(r).where(eq(r.tenantId, c.get('access').tenantId)).orderBy(desc(r.createdAt)).limit(limit)
     return c.json(
@@ -114,7 +114,7 @@ export const usageRoutes = new Hono<AppEnv>()
     )
   })
 
-  .get('/audit-logs', streamerOnly, async (c) => {
+  .get('/audit-logs', editors, async (c) => {
     const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 100) || 100, 1), 500)
     const a = schema.auditLogs
     const rows = await db

@@ -1,9 +1,9 @@
 import { MessagesSquare } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { Card, PageHeader, SaveBar, SavedStatus, SelectField, TextArea, TextField } from '../components/ui'
+import { Card, Notice, PageHeader, SaveBar, SavedStatus, SelectField, TextArea, TextField } from '../components/ui'
 import { api } from '../lib/api'
-import { useTenantPath } from '../lib/auth'
+import { useAuth, useTenantPath } from '../lib/auth'
 
 interface Personality {
   assistant_name: string
@@ -54,6 +54,7 @@ const humorWords = ['Serious', 'Serious', 'Dry', 'Dry', 'Light', 'Balanced', 'Pl
 
 export default function PersonalityPage() {
   const path = useTenantPath()
+  const { canEdit } = useAuth()
   const [form, setForm] = useState<Form | null>(null)
   const [saved, setSaved] = useState<Form | null>(null)
   const [message, setMessage] = useState<string | undefined>()
@@ -94,7 +95,7 @@ export default function PersonalityPage() {
         title="Personality"
         description="Who your co-host is and how it talks. Viewers can’t change any of this from chat."
         actions={
-          <div className="flex items-center gap-4">
+          canEdit && <div className="flex items-center gap-4">
           <SavedStatus dirty={dirty} saving={saving} />
           <Link to="/playground" className="inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong bg-panel-2 px-3.5 text-[13px] font-medium hover:bg-line">
             <MessagesSquare size={14} /> Test in playground
@@ -102,7 +103,13 @@ export default function PersonalityPage() {
           </div>
         }
       />
-      <div className="grid gap-6 lg:grid-cols-2">
+      {!canEdit && (
+        <div className="mb-6">
+          <Notice>You’re viewing as a moderator. Only the owner and managers can change the personality.</Notice>
+        </div>
+      )}
+      {/* A disabled fieldset makes every field read-only for moderators. */}
+      <fieldset disabled={!canEdit} className="grid min-w-0 gap-6 lg:grid-cols-2">
         <Card title="Identity" description="The basics viewers will notice first.">
           <div className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
@@ -147,8 +154,8 @@ export default function PersonalityPage() {
             <TextArea label="Anything else" rows={2} maxLength={4000} value={form.custom_instructions} placeholder="Extra instructions for your co-host" onChange={(e) => set('custom_instructions', e.target.value)} />
           </div>
         </Card>
-      </div>
-      <SaveBar dirty={dirty} saving={saving} onSave={save} onReset={() => setForm(saved)} message={dirty ? undefined : message} />
+      </fieldset>
+      {canEdit && <SaveBar dirty={dirty} saving={saving} onSave={save} onReset={() => setForm(saved)} message={dirty ? undefined : message} />}
     </>
   )
 }

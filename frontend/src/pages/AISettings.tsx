@@ -2,7 +2,7 @@ import { CheckCircle2, ChevronRight, KeyRound } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Button, Card, Dot, Notice, PageHeader, SaveBar, SavedStatus, SelectField, TextField } from '../components/ui'
 import { api } from '../lib/api'
-import { useTenantPath } from '../lib/auth'
+import { useAuth, useTenantPath } from '../lib/auth'
 import { notifySetupChanged } from '../lib/setup'
 
 interface AISettings {
@@ -66,6 +66,7 @@ export default function AISettingsPage() {
   const [saveMsg, setSaveMsg] = useState<string | undefined>()
   const [newKey, setNewKey] = useState('')
   const [busy, setBusy] = useState(false)
+  const { isOwner } = useAuth()
   const [saving, setSaving] = useState(false)
 
   const loadCreds = useCallback(() => api<Credential[]>('GET', path('/credentials')).then(setCreds), [path])
@@ -170,6 +171,10 @@ export default function AISettingsPage() {
             )
           }
         >
+          {!isOwner ? (
+            <p className="text-[13px] text-muted">Only the channel owner can add or change the API key.</p>
+          ) : (
+          <>
           <form onSubmit={saveKey} className="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div className="flex-1">
               <TextField label={hasKey ? 'Replace key' : 'Paste your key'} type="password" autoComplete="off" placeholder="sk-…" value={newKey} onChange={(e) => setNewKey(e.target.value)} minLength={10} />
@@ -185,6 +190,8 @@ export default function AISettingsPage() {
             </p>
           )}
           {keyMsg && <div className="mt-3"><Notice tone={keyMsg.tone}>{keyMsg.text}</Notice></div>}
+          </>
+          )}
         </Card>
 
         <Card title="Model" description="Which AI answers your chat." className="lg:col-span-3">

@@ -88,7 +88,8 @@ export const verification = pgTable('verification', {
 
 // ---- Application tables ----
 
-export const roleEnum = pgEnum('role', ['streamer', 'moderator'])
+// streamer is the channel owner. Managers edit settings; moderators only read.
+export const roleEnum = pgEnum('role', ['streamer', 'manager', 'moderator'])
 export const responseLengthEnum = pgEnum('response_length', ['short', 'medium', 'long'])
 export const messageSourceEnum = pgEnum('message_source', ['simulated_chat', 'twitch_chat', 'voice', 'assistant'])
 export const requestStatusEnum = pgEnum('request_status', ['reserved', 'succeeded', 'failed'])
@@ -284,6 +285,27 @@ export const oauthStates = pgTable('oauth_states', {
   kind: twitchKindEnum('kind').notNull(),
   expiresAt: ts('expires_at').notNull(),
 })
+
+/**
+ * Access granted by email to someone without an account yet. Claimed when an account with
+ * that email is created or signs in. The sign-up link carries a token; only its hash is stored.
+ */
+export const invites = pgTable(
+  'invites',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantFk(),
+    email: text('email').notNull(),
+    tokenHash: bytea('token_hash').notNull().unique(),
+    role: roleEnum('role').notNull(),
+    createdBy: text('created_by').references(() => user.id, { onDelete: 'set null' }),
+    expiresAt: ts('expires_at').notNull(),
+    acceptedBy: text('accepted_by').references(() => user.id, { onDelete: 'set null' }),
+    acceptedAt: ts('accepted_at'),
+    createdAt: created(),
+  },
+  (t) => [index('invites_tenant_idx').on(t.tenantId), index('invites_email_idx').on(t.email)],
+)
 
 export const auditLogs = pgTable(
   'audit_logs',

@@ -78,6 +78,20 @@ export function getProvider(name: string): AIProvider {
 
 export type KeySource = 'tenant' | 'platform' | 'none'
 
+/**
+ * The server's own keys pay for the operator's channels only: ones a platform admin owns.
+ * Any account can create a channel, so other channels must bring their own key.
+ */
+async function ownedByPlatformAdmin(tenantId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: schema.user.id })
+    .from(schema.memberships)
+    .innerJoin(schema.user, eq(schema.user.id, schema.memberships.userId))
+    .where(and(eq(schema.memberships.tenantId, tenantId), eq(schema.memberships.role, 'streamer'), eq(schema.user.isPlatformAdmin, true)))
+    .limit(1)
+  return !!row
+}
+
 /** The tenant's stored key first, then the platform key from the environment. */
 export async function resolveApiKey(tenantId: string, provider: string): Promise<{ key: string | null; source: KeySource }> {
   getProvider(provider) // throws when the provider is disabled
@@ -87,7 +101,7 @@ export async function resolveApiKey(tenantId: string, provider: string): Promise
     .where(and(eq(schema.providerCredentials.tenantId, tenantId), eq(schema.providerCredentials.provider, provider)))
   if (credential) return { key: decryptSecret(credential.encryptedSecret), source: 'tenant' }
   const info = PROVIDERS.get(provider)!
-  if (info.platformKey) return { key: info.platformKey, source: 'platform' }
+  if (info.platformKey && (await ownedByPlatformAdmin(tenantId))) return { key: info.platformKey, source: 'platform' }
   if (!info.requiresKey) return { key: 'unused', source: 'platform' }
   return { key: null, source: 'none' }
 }

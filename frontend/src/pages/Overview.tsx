@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 import { useLayout } from '../components/Layout'
 import { Badge, Card, CardLink, Dot, EmptyState, Notice, PageHeader, Stat, cn } from '../components/ui'
 import { api, friendlyError, isSetupError, fullTime, num, timeAgo, usd, usdExact, type UsageSummary } from '../lib/api'
-import { useTenantPath } from '../lib/auth'
+import { useAuth, useTenantPath } from '../lib/auth'
 
 interface TwitchStatus {
   configured: boolean
@@ -51,6 +51,7 @@ function TwitchRow({ label, c }: { label: string; c?: TwitchStatus['bot'] }) {
 
 export default function Overview() {
   const path = useTenantPath()
+  const { canEdit } = useAuth()
   const { hasKey } = useLayout()
   const [usage, setUsage] = useState<UsageSummary | null>(null)
   const [twitch, setTwitch] = useState<TwitchStatus | null>(null)
@@ -96,9 +97,9 @@ export default function Overview() {
             <EmptyState
               icon={MessagesSquare}
               title="No AI requests yet"
-              action={<Link to="/playground" className="inline-flex items-center gap-1.5 text-[13px] font-medium text-violet-300 hover:text-violet-200">Try the chat playground <ArrowRight size={14} /></Link>}
+              action={canEdit && <Link to="/playground" className="inline-flex items-center gap-1.5 text-[13px] font-medium text-violet-300 hover:text-violet-200">Try the chat playground <ArrowRight size={14} /></Link>}
             >
-              Send a test message in the playground to see replies, timing, and cost here.
+              {canEdit ? 'Send a test message in the playground to see replies, timing, and cost here.' : 'Replies, timing, and cost will show up here once the co-host starts replying.'}
             </EmptyState>
           ) : (
             <ul className="flex h-full flex-col divide-y divide-line">

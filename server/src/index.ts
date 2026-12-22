@@ -12,6 +12,7 @@ import { log } from './log'
 import { authRoutes } from './routes/auth'
 import { playgroundRoutes } from './routes/playground'
 import { settingsRoutes } from './routes/settings'
+import { channelRoutes, inviteRoutes, teamRoutes } from './routes/team'
 import { tenantTwitchRoutes, twitchCallback } from './routes/twitch'
 import { usageRoutes } from './routes/usage'
 import * as oauth from './twitch/oauth'
@@ -59,10 +60,13 @@ const tenant = new Hono<AppEnv>()
 tenant.use(requireAuth)
 tenant.route('/', settingsRoutes)
 tenant.route('/', usageRoutes)
+tenant.route('/', teamRoutes)
 tenant.route('/playground', playgroundRoutes)
 tenant.route('/twitch', tenantTwitchRoutes)
 app.route('/api/tenants/:tenantId', tenant)
 app.route('/api/twitch', twitchCallback)
+app.route('/api/invites', inviteRoutes)
+app.route('/api/channels', channelRoutes)
 
 app.all('/api/*', (c) => c.json({ detail: 'Not found' }, 404))
 

@@ -48,8 +48,7 @@ function StatusLine({ c }: { c: Connection }) {
 
 export default function TwitchPage() {
   const path = useTenantPath()
-  const { me } = useAuth()
-  const isStreamer = me?.memberships[0]?.role === 'streamer' || me?.is_platform_admin
+  const { isOwner: isStreamer } = useAuth()
   const [params, setParams] = useSearchParams()
   const [status, setStatus] = useState<TwitchStatus | null>(null)
   const [busy, setBusy] = useState<string | null>(null)

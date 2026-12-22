@@ -8,6 +8,8 @@ Last updated: 2026-12-22.
 
 - Server: Bun + Hono in TypeScript, Drizzle ORM with SQL migrations (run on deploy), JSON logs with secret redaction, health checks, and security headers. It replaced the earlier Python backend with the same API, so the dashboard did not change.
 - Authentication: Better Auth with email and password and public sign-up closed, a one-time setup token for the first admin, scrypt passwords, server-side revocable sessions, CSRF tokens, login rate limiting, and tenant-scoped roles.
+- Account and delegate access: password change from the Account page (signs out other devices). Any account can own one channel and help run others, switching from a channel menu. Owners grant access by email as Manager (edits personality, AI, budget, playground) or Moderator (read-only); an email without an account gets a sign-up link only it can use. Delegates can leave; owners can change roles or remove access.
+- The server's own `OPENAI_API_KEY` only pays for channels a platform admin owns. Other channels must save their own key.
 - AI core:
   - Provider abstraction with adapters for OpenAI (enabled), Anthropic, Gemini, Groq, xAI, OpenRouter, Ollama, and any OpenAI-compatible endpoint (all disabled).
   - Personality-driven prompts with prompt-injection separation and a prohibited-phrase filter.
@@ -38,7 +40,7 @@ Last updated: 2026-12-22.
 
 ## Test results
 
-- Server: 28 tests pass with `bun test` against Postgres 17. They cover cost math for each provider's usage format, concurrent budget reservations (verified to fail without the row lock), the chat cutoff, alert thresholds, retries and billing of failed attempts, prompt-injection separation, prohibited phrases, tenant isolation, roles, CSRF, session revocation, the Twitch OAuth state, scope, and encryption rules, login rate limiting, and the closed Better Auth sign-up endpoint.
+- Server: 38 tests pass with `bun test` against Postgres 17. They cover cost math for each provider's usage format, concurrent budget reservations (verified to fail without the row lock), the chat cutoff, alert thresholds, retries and billing of failed attempts, prompt-injection separation, prohibited phrases, tenant isolation, roles, CSRF, session revocation, the Twitch OAuth state, scope, and encryption rules, login rate limiting, the closed Better Auth sign-up endpoint, password changes, delegate grants by email, role permissions, leaving and removal, channel creation, and the platform-key limit.
 - Lint and types: `tsc` and oxlint are clean.
 - Dependencies: no known vulnerabilities found by bun audit or npm audit.
 - Container: builds, migrates a fresh database on boot, and serves the dashboard and API.

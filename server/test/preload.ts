@@ -26,6 +26,6 @@ const { loginLimiter } = await import('../src/security')
 afterEach(async () => {
   loginLimiter.hits.clear()
   await db.execute(dsql`truncate audit_logs, chat_messages, ai_requests, budget_alerts, provider_credentials,
-    oauth_states, twitch_connections, memberships, personalities, ai_settings, budget_settings,
+    oauth_states, invites, twitch_connections, memberships, personalities, ai_settings, budget_settings,
     session, account, verification, "user", tenants cascade`)
 })
