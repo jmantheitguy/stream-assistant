@@ -1,5 +1,5 @@
-// Entry point: API routes, Better Auth, security headers, the compiled dashboard, and the
-// hourly Twitch token validator.
+// Entry point: API routes, Better Auth, security headers, the compiled dashboard, the
+// hourly Twitch token validator, and the live chat bots.
 
 import { resolve, sep } from 'node:path'
 import { sql as dsql } from 'drizzle-orm'
@@ -11,11 +11,13 @@ import { type AppEnv, HttpError, requireAuth } from './http'
 import { startDailyCleanup } from './jobs'
 import { log } from './log'
 import { authRoutes } from './routes/auth'
+import { chatRoutes } from './routes/chat'
 import { playgroundRoutes } from './routes/playground'
 import { settingsRoutes } from './routes/settings'
 import { channelRoutes, inviteRoutes, teamRoutes } from './routes/team'
 import { tenantTwitchRoutes, twitchCallback } from './routes/twitch'
 import { usageRoutes } from './routes/usage'
+import { chatBots } from './twitch/chatbot'
 import * as oauth from './twitch/oauth'
 
 const STATIC_DIR = resolve(import.meta.dir, '..', 'static')
@@ -64,6 +66,7 @@ tenant.route('/', usageRoutes)
 tenant.route('/', teamRoutes)
 tenant.route('/playground', playgroundRoutes)
 tenant.route('/twitch', tenantTwitchRoutes)
+tenant.route('/chat', chatRoutes)
 app.route('/api/tenants/:tenantId', tenant)
 app.route('/api/twitch', twitchCallback)
 app.route('/api/invites', inviteRoutes)
@@ -104,4 +107,17 @@ if (import.meta.main) {
   setInterval(validateTwitchTokens, 3600_000)
   void validateTwitchTokens()
   startDailyCleanup()
+
+  // Live chat: start and stop each channel's connection to match its settings and accounts.
+  const syncChat = () => chatBots.sync().catch((err) => log.error('Chat bot sync failed', { exc: err }))
+  setInterval(syncChat, 30_000)
+  void syncChat()
+
+  // Railway sends SIGTERM before replacing the container: close chat sockets and finish requests.
+  process.on('SIGTERM', async () => {
+    log.info('Shutting down', { event: 'app.stop' })
+    chatBots.stopAll()
+    await server.stop()
+    process.exit(0)
+  })
 }

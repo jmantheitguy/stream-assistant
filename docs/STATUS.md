@@ -23,6 +23,7 @@ Last updated: 2026-12-22.
   - Monthly and daily caps, an hourly request limit, and a chat cutoff that keeps streamer commands running.
   - Concurrency-safe reservations and 50/75/90/100% alerts.
 - Twitch: OAuth connection for the broadcaster account (`channel:bot`) and the chatbot account (`user:read:chat`, `user:write:chat`, `user:bot`), with encrypted tokens, refresh, hourly validation, revocation, and a warning when both use the same account.
+- Live Twitch chat: an EventSub WebSocket per channel reads chat as the bot account; replies go out through Twitch's API as the bot, threaded under the message they answer. It always answers mentions and replies to the bot, joins in on about 5% of other messages (adjustable), and respects a channel cooldown, a per-viewer cooldown, and a 3-reply queue. It skips ignored users (common bots by default), `!commands`, Shared Chat partner channels, and messages over 30 seconds old, so a reconnect cannot flood chat. Redelivered events and the bot's own echoed replies are handled once. A reply Twitch refuses is shown as not posted. The overview has an on/off switch, a 10-minute pause, live status, and recent messages; the Twitch page has the reply settings.
 - Dashboard: overview, personality editor, chat playground, usage and costs, AI and budget settings with encrypted key storage, Twitch connections, and an activity log. Simulated data is labeled.
 - Delivery: one Docker image, `railway.toml`, CI (lint, types, tests, build, dependency audit), and Dependabot.
 
@@ -31,20 +32,22 @@ Last updated: 2026-12-22.
 1. Deploy to Railway: a new project with an app service and Postgres. **Waiting on approval.**
 2. Create a Resend account, verify a sending domain, and set `RESEND_API_KEY` and `EMAIL_FROM`. Then send a real reset email to confirm delivery.
 3. Set `OPENAI_API_KEY` (or save a key in the dashboard) and run a live reply to confirm caching parameters and usage parsing against the real API.
-4. Register a Twitch application with both redirect URLs (`/api/twitch/callback` and `/api/auth/callback/twitch`), set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, connect both accounts, and try Sign in with Twitch.
-5. Phase 3: EventSub chat over WebSocket, replies through the bot account, cooldowns, ignored users, and stream context.
+4. Register a Twitch application with both redirect URLs (`/api/twitch/callback` and `/api/auth/callback/twitch`), set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, connect both accounts, turn on live chat, and try Sign in with Twitch. Live chat has only run against a local stand-in for Twitch's EventSub server, plus a real Twitch handshake with placeholder tokens.
+5. Phase 3 follow-up: stream context (title, category, live status) in the prompt.
 
 ## Known issues
 
 - OpenAI prompt caching needs a stable prefix of at least 1,024 tokens. A typical personality prompt is shorter, so cached tokens will probably read 0 until the personality grows. The explicit breakpoint request has not run against the live API yet.
 - Only the OpenAI adapter has been checked against a real SDK. The other adapters follow their official docs but have not run against live APIs.
+- Live chat pacing (cooldowns and the reply queue) and the EventSub connections live in one server's memory. Run one instance; a second would open its own connections, and the unique message ID keeps it from double-replying, but pacing would not be shared.
 - The hourly Twitch token validator runs in every server instance. That is harmless but duplicates work if more than one instance runs.
+- Live chat notices a disconnected or changed Twitch account within 30 seconds, not instantly.
 - Moving from the Python backend means a fresh database. Nothing was deployed, so no data needs migrating.
 - Twitch callbacks require being signed in in the same browser session that started the connection.
 
 ## Test results
 
-- Server: 52 tests pass with `bun test` against Postgres 17. They cover cost math for each provider's usage format, concurrent budget reservations (verified to fail without the row lock), the chat cutoff, alert thresholds, retries and billing of failed attempts, prompt-injection separation, prohibited phrases, tenant isolation, roles, CSRF, session revocation, the Twitch OAuth state, scope, and encryption rules, login rate limiting, the closed Better Auth sign-up endpoint, password changes, delegate grants by email, role permissions, leaving and removal, channel creation, the platform-key limit, the cleanup job, and password reset and access emails (single use, hashed tokens, no account probing, escaped names, rate limits, and the copy-link fallback), and ownership transfer, including concurrent channel creation, and Sign in with Twitch (explicit linking only, no sign-up, no stored tokens, one dashboard account per Twitch account).
+- Server: 62 tests pass with `bun test` against Postgres 17. They cover cost math for each provider's usage format, concurrent budget reservations (verified to fail without the row lock), the chat cutoff, alert thresholds, retries and billing of failed attempts, prompt-injection separation, prohibited phrases, tenant isolation, roles, CSRF, session revocation, the Twitch OAuth state, scope, and encryption rules, login rate limiting, the closed Better Auth sign-up endpoint, password changes, delegate grants by email, role permissions, leaving and removal, channel creation, the platform-key limit, the cleanup job, and password reset and access emails (single use, hashed tokens, no account probing, escaped names, rate limits, and the copy-link fallback), and ownership transfer, including concurrent channel creation, and Sign in with Twitch (explicit linking only, no sign-up, no stored tokens, one dashboard account per Twitch account), and live chat (reply rules, cooldowns, queue limit, echo and duplicate handling, refused messages, and the EventSub handshake, reconnect handoff, keepalive timeout, and error display against a local fake Twitch server).
 - Lint and types: `tsc` and oxlint are clean.
 - Dependencies: no known vulnerabilities found by bun audit or npm audit.
 - Container: builds, migrates a fresh database on boot, and serves the dashboard and API.

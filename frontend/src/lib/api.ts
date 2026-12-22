@@ -84,6 +84,35 @@ export interface Me {
   memberships: { tenant_id: string; tenant_name: string; role: Role }[]
 }
 
+export interface ChatSettings {
+  enabled: boolean
+  reply_to_mentions: boolean
+  random_reply_pct: number
+  cooldown_seconds: number
+  user_cooldown_seconds: number
+  ignored_users: string[]
+}
+
+/** Live Twitch chat, from setup steps through running. */
+export interface ChatStatus {
+  state: 'unavailable' | 'needs_accounts' | 'needs_reconnect' | 'off' | 'connecting' | 'connected' | 'error'
+  detail: string | null
+  paused_until: string | null
+  bot_login: string | null
+  channel_login: string | null
+  settings: ChatSettings
+}
+
+export interface ChatLine {
+  id: string
+  author: string
+  text: string
+  created_at: string
+  from_assistant: boolean
+  sent: boolean
+  delivery_error: string | null
+}
+
 export interface RequestStats {
   id: string
   status: string

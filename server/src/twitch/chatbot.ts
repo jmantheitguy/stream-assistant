@@ -1,0 +1,236 @@
+// Live Twitch chat: reads each enabled channel's chat over EventSub and replies as the bot.
+//
+// Every message from a viewer is stored (it becomes context for later replies). The bot
+// replies when someone mentions it or replies to it, and otherwise joins in on a small share
+// of messages. Cooldowns, a bounded queue, and dropping stale messages keep it from flooding
+// chat, including right after a reconnect.
+
+import { and, eq, isNull } from 'drizzle-orm'
+import { replyToChat } from '../ai/conversation'
+import { db, schema } from '../db'
+import { log } from '../log'
+import { sendChatMessage, subscribeToChat } from './api'
+import { EVENTSUB_URL, EventSubSocket, type Metadata, type SocketState } from './eventsub'
+import * as oauth from './oauth'
+
+/** Messages older than this when they would be answered are left alone. */
+export const STALE_MS = 30_000
+/** At most this many replies wait per channel; more are dropped. */
+export const MAX_QUEUED = 3
+/** Never two replies closer together than this, whatever the settings. */
+export const MIN_GAP_MS = 2_000
+
+export interface ChatContext {
+  tenantId: string
+  broadcasterId: string
+  botId: string
+  botLogin: string
+}
+
+/** The parts of a channel.chat.message event the bot uses. */
+export interface ChatEvent {
+  message_id: string
+  chatter_user_id: string
+  chatter_user_login: string
+  chatter_user_name: string
+  message: { text: string; fragments?: { type: string; mention?: { user_id: string } | null }[] }
+  reply?: { parent_user_id: string } | null
+  source_broadcaster_user_id?: string | null
+}
+
+export type Decision =
+  | 'own_message'
+  | 'shared_chat'
+  | 'ignored_user'
+  | 'command'
+  | 'duplicate'
+  | 'stored' // kept as context, no reply
+  | 'queued'
+
+/** Per-channel pacing. In memory: the bot runs in one server instance. */
+interface Pace {
+  lastReplyAt: number // when the last reply was claimed, for cooldowns
+  lastSentAt: number // when the last reply reached Twitch, for the minimum gap
+  userLastReplyAt: Map<string, number>
+  pending: number
+  chain: Promise<void>
+}
+
+/** Exposed so tests can control time and randomness. */
+export const chatbotDeps = { now: () => Date.now(), random: () => Math.random(), sleep: (ms: number) => Bun.sleep(ms), eventsubUrl: EVENTSUB_URL }
+
+const paces = new Map<string, Pace>()
+/** Forgets pacing, for tests. */
+export const resetPacing = () => paces.clear()
+const paceFor = (tenantId: string) => {
+  let p = paces.get(tenantId)
+  if (!p) paces.set(tenantId, (p = { lastReplyAt: 0, lastSentAt: 0, userLastReplyAt: new Map(), pending: 0, chain: Promise.resolve() }))
+  return p
+}
+
+export const mentionsBot = (ctx: ChatContext, e: ChatEvent) =>
+  e.reply?.parent_user_id === ctx.botId ||
+  !!e.message.fragments?.some((f) => f.type === 'mention' && f.mention?.user_id === ctx.botId) ||
+  new RegExp(`(^|\\W)@${ctx.botLogin}\\b`, 'i').test(e.message.text)
+
+/**
+ * Handles one chat message. Returns what it decided; when it queues a reply, `done`
+ * settles once the reply was sent or given up.
+ */
+export async function handleChatMessage(ctx: ChatContext, e: ChatEvent, sentAt: Date): Promise<{ decision: Decision; done?: Promise<void> }> {
+  // Our own messages echo back through EventSub; answering them would loop.
+  if (e.chatter_user_id === ctx.botId) return { decision: 'own_message' }
+  // In a Shared Chat session, messages from the partner channels arrive too.
+  if (e.source_broadcaster_user_id && e.source_broadcaster_user_id !== ctx.broadcasterId) return { decision: 'shared_chat' }
+  const [settings] = await db.select().from(schema.chatSettings).where(eq(schema.chatSettings.tenantId, ctx.tenantId))
+  if (!settings) return { decision: 'stored' }
+  if (settings.ignoredUsers.includes(e.chatter_user_login.toLowerCase())) return { decision: 'ignored_user' }
+  const text = e.message.text.trim()
+  if (text.startsWith('!')) return { decision: 'command' } // for other bots
+
+  const [incoming] = await db
+    .insert(schema.chatMessages)
+    .values({ tenantId: ctx.tenantId, source: 'twitch_chat', authorName: e.chatter_user_name.slice(0, 100), content: text, externalId: e.message_id })
+    .onConflictDoNothing()
+    .returning({ id: schema.chatMessages.id, createdAt: schema.chatMessages.createdAt })
+  if (!incoming) return { decision: 'duplicate' }
+
+  const now = chatbotDeps.now()
+  if (!settings.enabled || (settings.pausedUntil && settings.pausedUntil.getTime() > now)) return { decision: 'stored' }
+  if (now - sentAt.getTime() > STALE_MS) return { decision: 'stored' }
+
+  const pace = paceFor(ctx.tenantId)
+  const mentioned = settings.replyToMentions && mentionsBot(ctx, e)
+  const userLast = pace.userLastReplyAt.get(e.chatter_user_id) ?? 0
+  if (now - userLast < settings.userCooldownSeconds * 1000) return { decision: 'stored' }
+  if (mentioned) {
+    if (pace.pending >= MAX_QUEUED) return { decision: 'stored' }
+  } else {
+    // Unprompted replies only when nothing else is waiting and the channel cooldown passed.
+    if (pace.pending > 0 || now - pace.lastReplyAt < settings.cooldownSeconds * 1000) return { decision: 'stored' }
+    if (chatbotDeps.random() * 100 >= settings.randomReplyPct) return { decision: 'stored' }
+  }
+
+  // Claim the slot now, so messages arriving meanwhile see the cooldown.
+  pace.userLastReplyAt.set(e.chatter_user_id, now)
+  pace.lastReplyAt = now
+  pace.pending++
+  const done = (pace.chain = pace.chain.then(async () => {
+    try {
+      await deliverReply(ctx, e, incoming, sentAt, mentioned, pace)
+    } catch (err) {
+      log.error('Chat reply failed', { tenant_id: ctx.tenantId, event: 'chat.reply_failed', exc: err })
+    } finally {
+      pace.pending--
+    }
+  }))
+  return { decision: 'queued', done }
+}
+
+async function deliverReply(ctx: ChatContext, e: ChatEvent, incoming: { id: string; createdAt: Date }, sentAt: Date, mentioned: boolean, pace: Pace) {
+  // A queued reply that waited too long would answer an old conversation.
+  if (chatbotDeps.now() - sentAt.getTime() > STALE_MS) return
+  const wait = pace.lastSentAt + MIN_GAP_MS - chatbotDeps.now()
+  if (wait > 0) await chatbotDeps.sleep(wait)
+
+  const outcome = await replyToChat({
+    tenantId: ctx.tenantId,
+    author: e.chatter_user_name,
+    text: e.message.text.trim(),
+    source: 'twitch_chat',
+    isSimulated: false,
+    incoming,
+  })
+  if (!outcome.reply || !outcome.replyMessageId) {
+    if (outcome.error) log.warn('No chat reply', { tenant_id: ctx.tenantId, event: 'chat.no_reply', reason: outcome.error })
+    return
+  }
+  const m = schema.chatMessages
+  try {
+    const token = await oauth.getAccessToken(ctx.tenantId, 'bot')
+    const result = await sendChatMessage(token, ctx.broadcasterId, ctx.botId, outcome.reply, mentioned ? e.message_id : undefined)
+    pace.lastSentAt = chatbotDeps.now()
+    if (result.sent) await db.update(m).set({ externalId: result.messageId }).where(eq(m.id, outcome.replyMessageId))
+    else await db.update(m).set({ deliveryError: result.reason }).where(eq(m.id, outcome.replyMessageId))
+  } catch (err) {
+    await db.update(m).set({ deliveryError: (err as Error).message.slice(0, 200) }).where(eq(m.id, outcome.replyMessageId))
+    throw err
+  }
+}
+
+export interface BotStatus {
+  state: SocketState | 'off'
+  detail: string | null
+  since: string
+}
+
+interface Running {
+  ctx: ChatContext
+  socket: EventSubSocket
+  status: BotStatus
+}
+
+/** Keeps one EventSub connection per channel that has chat replies turned on. */
+export class ChatBots {
+  private running = new Map<string, Running>()
+
+  status(tenantId: string): BotStatus | null {
+    return this.running.get(tenantId)?.status ?? null
+  }
+
+  /** Starts and stops connections to match the database. Safe to call any time. */
+  async sync(): Promise<void> {
+    const c = schema.twitchConnections
+    const s = schema.chatSettings
+    const rows = await db
+      .select({ tenantId: s.tenantId, kind: c.kind, twitchUserId: c.twitchUserId, login: c.login, scopes: c.scopes })
+      .from(s)
+      .innerJoin(c, and(eq(c.tenantId, s.tenantId), isNull(c.invalidReason)))
+      .where(eq(s.enabled, true))
+    const wanted = new Map<string, ChatContext>()
+    for (const tenantId of new Set(rows.map((r) => r.tenantId))) {
+      const broadcaster = rows.find((r) => r.tenantId === tenantId && r.kind === 'broadcaster')
+      const bot = rows.find((r) => r.tenantId === tenantId && r.kind === 'bot')
+      if (!broadcaster || !bot || oauth.missingScopes(bot).length) continue
+      wanted.set(tenantId, { tenantId, broadcasterId: broadcaster.twitchUserId, botId: bot.twitchUserId, botLogin: bot.login })
+    }
+    for (const [tenantId, r] of this.running) {
+      const next = wanted.get(tenantId)
+      if (!next || next.botId !== r.ctx.botId || next.broadcasterId !== r.ctx.broadcasterId) this.stop(tenantId)
+    }
+    for (const [tenantId, ctx] of wanted) if (!this.running.has(tenantId)) this.start(ctx)
+  }
+
+  private start(ctx: ChatContext) {
+    const entry: Running = { ctx, status: { state: 'connecting', detail: null, since: new Date().toISOString() }, socket: null! }
+    entry.socket = new EventSubSocket(
+      {
+        onWelcome: async (sessionId) => subscribeToChat(await oauth.getAccessToken(ctx.tenantId, 'bot'), sessionId, ctx.broadcasterId, ctx.botId),
+        onState: (state, detail) => {
+          entry.status = { state, detail: detail ?? null, since: new Date().toISOString() }
+          log.info(`Chat bot ${state}`, { tenant_id: ctx.tenantId, event: `chat.${state}`, detail })
+        },
+        onNotification: (meta: Metadata, payload) => {
+          if (meta.subscription_type !== 'channel.chat.message') return
+          handleChatMessage(ctx, payload.event as ChatEvent, new Date(meta.message_timestamp)).catch((err) =>
+            log.error('Chat message handling failed', { tenant_id: ctx.tenantId, event: 'chat.handle_failed', exc: err }),
+          )
+        },
+      },
+      chatbotDeps.eventsubUrl,
+    )
+    this.running.set(ctx.tenantId, entry)
+    entry.socket.start()
+  }
+
+  stop(tenantId: string) {
+    this.running.get(tenantId)?.socket.stop()
+    this.running.delete(tenantId)
+  }
+
+  stopAll() {
+    for (const tenantId of this.running.keys()) this.stop(tenantId)
+  }
+}
+
+export const chatBots = new ChatBots()

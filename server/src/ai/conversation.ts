@@ -44,16 +44,17 @@ export async function replyToChat(input: {
   source: MessageSource
   isSimulated: boolean
   priority?: budget.Priority
+  /** The incoming message, when the caller already stored it (live chat stores every message). */
+  incoming?: { id: string; createdAt: Date }
 }): Promise<ReplyOutcome> {
   const { tenantId, author, text, isSimulated } = input
   const [personality] = await db.select().from(schema.personalities).where(eq(schema.personalities.tenantId, tenantId))
   const [ai] = await db.select().from(schema.aiSettings).where(eq(schema.aiSettings.tenantId, tenantId))
   if (!personality || !ai) throw new Error('Channel is missing its personality or AI settings')
 
-  const [incoming] = await db
-    .insert(schema.chatMessages)
-    .values({ tenantId, source: input.source, authorName: author, content: text, isSimulated })
-    .returning()
+  const [incoming] = input.incoming
+    ? [input.incoming]
+    : await db.insert(schema.chatMessages).values({ tenantId, source: input.source, authorName: author, content: text, isSimulated }).returning()
   const outcome: ReplyOutcome = {
     messageId: incoming!.id,
     reply: null,

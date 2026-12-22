@@ -60,6 +60,7 @@ export async function createChannel(tx: Tx, userId: string, name: string): Promi
   await tx.insert(schema.personalities).values({ tenantId: tenant!.id })
   await tx.insert(schema.aiSettings).values({ tenantId: tenant!.id })
   await tx.insert(schema.budgetSettings).values({ tenantId: tenant!.id })
+  await tx.insert(schema.chatSettings).values({ tenantId: tenant!.id })
   return tenant!.id
 }
 

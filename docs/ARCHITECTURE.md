@@ -10,7 +10,7 @@ Stream Assistant is one Bun + Hono service that also serves the compiled React d
  Desktop companion ──WSS──────┤   Bun app (Railway)      ──private network──  PostgreSQL
  (Phase 4, outbound only)     │     ├─ REST API + static dashboard
                               │     ├─ AI core (providers, budget, prompts)
- Twitch EventSub ──WSS────────┘     └─ Twitch OAuth, EventSub client (Phase 3)
+ Twitch EventSub ──WSS────────┘     └─ Twitch OAuth, EventSub chat bot
  AI providers  ◄──HTTPS── outbound calls only
 ```
 
@@ -32,7 +32,8 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 | Budget | Reserve worst case before a call, settle to actual after, under a row lock | Concurrent requests, including on several instances, cannot overspend. |
 | Prompt layout | Stable developer prompt first, chat as JSON in a user message | Lets providers cache the prefix, and keeps viewer text out of the instruction channel. |
 | Desktop framework | Tauri 2 (Rust core, system WebView), evaluated in Phase 4 | Far smaller memory and disk footprint than Electron; whisper.cpp and OBS WebSocket bind naturally from Rust. |
-| Twitch chat transport | EventSub over WebSocket from the app (Phase 3) | No public webhook endpoint or secret rotation needed for one instance; conduits later for scale. |
+| Twitch chat transport | EventSub over WebSocket from the app, one connection per channel with replies on, using the bot's token | No public webhook endpoint or secret rotation needed for one instance; conduits later for scale. Replies go out through Helix as the bot, threaded under the message they answer. |
+| Chat engagement | Always answer mentions and replies to the bot; join in on a set share (default 5%) of other messages; channel and per-viewer cooldowns; at most 3 replies waiting; skip ignored users, `!commands`, Shared Chat partners, and messages over 30 s old | Keeps the bot useful without flooding chat, including after a reconnect. Chat stays JSON data in the prompt, so viewers cannot rewrite instructions. |
 
 ## Repository layout
 
@@ -66,7 +67,8 @@ Every streamer-owned table has `tenant_id`, and every query filters on it. Acces
 | `model_prices` | Per-million-token prices with an effective date and source URL. |
 | `ai_requests` | One row per AI interaction: reservation, provider-reported tokens, cost, latency, attempts, errors. |
 | `budget_alerts` | Records each 50/75/90/100% threshold once per month. |
-| `chat_messages` | Simulated and (Phase 3) real chat, flagged `is_simulated`. |
+| `chat_messages` | Playground and live Twitch chat, flagged `is_simulated`. Live rows carry Twitch's message ID (unique per channel, so redeliveries and the bot's own echoed replies are handled once) and, for a reply Twitch refused, why. |
+| `chat_settings` | Live chat on/off, pause, answering mentions, chance of unprompted replies, channel and per-viewer cooldowns, ignored users. |
 | `twitch_connections` | Broadcaster and bot accounts, encrypted tokens, scopes, validity. |
 | `oauth_states` | Pending Twitch authorizations: single use, ten-minute expiry, bound to the login session. |
 | `audit_logs` | Configuration and security events with actor and IP. |
@@ -102,6 +104,8 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 | `GET /tenants/{id}/twitch` | moderator | Both Twitch connections' status. |
 | `POST /tenants/{id}/twitch/{broadcaster|bot}/connect` | streamer | Returns the Twitch authorize URL. |
 | `GET /twitch/callback` | signed in, same session | OAuth redirect target. |
+| `GET /tenants/{id}/chat`, `GET .../chat/recent` | moderator | Live chat state (from missing accounts through connected), settings, and the latest messages. |
+| `PUT /tenants/{id}/chat`, `POST .../chat/pause`, `POST .../chat/resume` | manager | Turn replies on or off, change engagement settings, pause for some minutes. |
 | `POST .../twitch/{kind}/check`, `DELETE .../twitch/{kind}` | streamer | Validate now; disconnect and revoke. |
 
 ## Desktop companion protocol (Phase 4)
@@ -145,7 +149,7 @@ Untrusted inputs are chat, transcriptions, external API responses, and AI-genera
 | --- | --- |
 | Personality prompt shorter than the 1,024-token minimum for OpenAI caching | Measure cache hits in the usage log; padding with useful stable context is an option if it pays off. |
 | Twitch EventSub WebSocket allows only a few connections per client and drops after keepalive misses | One connection per tenant, reconnect with the `session_reconnect` URL, move to conduits when tenants grow. |
-| Single-instance assumptions (rate limiter, EventSub socket) | Documented in code; move to Postgres-backed equivalents before scaling out. |
+| Single-instance assumptions (chat cooldowns and EventSub sockets live in memory) | Rate limits are in Postgres. Two instances would each open sockets, but the unique message ID means only one replies; move to conduits and shared pacing before scaling out. |
 | `ENCRYPTION_KEY` loss | Back it up outside Railway; rotation needs a re-encryption migration. |
 | Untested provider adapters | Anthropic, Gemini, Groq, xAI, OpenRouter, and Ollama follow their docs but have not run against live APIs; they stay disabled until tested. |
 | whisper.cpp GPU contention with games and OBS | Default to a small CPU model with VAD gating; measure CPU and latency in Phase 5. |
@@ -157,7 +161,8 @@ Untrusted inputs are chat, transcriptions, external API responses, and AI-genera
 - [x] Twitch account connections (broadcaster and bot), pulled forward from Phase 3
 - [x] Backend rewritten in Bun + Hono with Better Auth, keeping the same API
 - [ ] Deploy to Railway (needs approval for the recurring cost)
-- [ ] Phase 3: EventSub chat, chat replies, cooldowns and engagement policy, stream context
+- [x] Phase 3: EventSub chat, chat replies, cooldowns and engagement policy (stream title and category context still to do)
+- [x] Password reset and access emails (Resend), ownership transfer, Sign in with Twitch, Postgres rate limits, daily cleanup
 - [ ] Phase 4: Tauri companion, pairing, WSS protocol, tray, health reporting
 - [ ] Phase 5: whisper.cpp, wake word, push-to-talk, voice commands, local TTS
 - [ ] Phase 6: tool calling, Twitch actions, OBS, Streamer.bot, Mix It Up, authorization and confirmation

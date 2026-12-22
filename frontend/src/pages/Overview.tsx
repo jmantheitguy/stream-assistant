@@ -2,6 +2,7 @@ import { ArrowRight, MessagesSquare } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useLayout } from '../components/Layout'
+import { LiveChatCard } from '../components/LiveChat'
 import { Badge, Card, CardLink, Dot, EmptyState, Notice, PageHeader, Stat, cn } from '../components/ui'
 import { api, friendlyError, isSetupError, fullTime, num, timeAgo, usd, usdExact, type UsageSummary } from '../lib/api'
 import { useAuth, useTenantPath } from '../lib/auth'
@@ -83,6 +84,7 @@ export default function Overview() {
           </div>
         </Stat>
       </div>
+      <LiveChatCard className="mt-6" />
       <div className="mt-6 grid gap-6 lg:grid-cols-5">
         <Card title="Connections" className="lg:col-span-2" actions={<CardLink to="/twitch">Manage</CardLink>}>
           <dl className="divide-y divide-line">

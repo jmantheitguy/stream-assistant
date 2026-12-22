@@ -1,6 +1,7 @@
 import { Bot, Radio } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
+import { ChatSettingsCard } from '../components/LiveChat'
 import { Button, Dot, Notice, PageHeader, cn } from '../components/ui'
 import { api, timeAgo } from '../lib/api'
 import { useAuth, useTenantPath } from '../lib/auth'
@@ -97,7 +98,7 @@ export default function TwitchPage() {
   )
   return (
     <>
-      <PageHeader title="Twitch" description="Connect two Twitch accounts. Live chat replies turn on in the next release." />
+      <PageHeader title="Twitch" description="Connect two Twitch accounts, then choose when your co-host replies in chat." />
       <div className="mb-6 space-y-3 empty:hidden">
         {flashConnected && <Notice tone="success">{flashConnected === 'bot' ? 'Chatbot' : 'Channel'} account connected.{dismiss}</Notice>}
         {flashError && <Notice tone="error">Couldn’t connect to Twitch: {flashError}{dismiss}</Notice>}
@@ -162,6 +163,9 @@ export default function TwitchPage() {
             </section>
           )
         })}
+      </div>
+      <div className="mt-6">
+        <ChatSettingsCard />
       </div>
     </>
   )

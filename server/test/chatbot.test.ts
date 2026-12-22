@@ -1,0 +1,317 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { and, eq } from 'drizzle-orm'
+import { type GenerateRequest, type GenerateResult, usage } from '../src/ai/base'
+import { PROVIDERS } from '../src/ai/registry'
+import { db, schema } from '../src/db'
+import { type ChatContext, type ChatEvent, chatBots, chatbotDeps, handleChatMessage, resetPacing } from '../src/twitch/chatbot'
+import { eventsubTiming } from '../src/twitch/eventsub'
+import * as oauth from '../src/twitch/oauth'
+import { type Client, setupStreamer } from './helpers'
+
+const realOpenAI = PROVIDERS.get('openai')!
+const realFetch = globalThis.fetch
+const realDeps = { ...chatbotDeps }
+const realTiming = { ...eventsubTiming }
+
+let sent: Record<string, unknown>[] = []
+let subscriptions: Record<string, any>[] = []
+let dropNext: string | null = null
+let rejectSubscriptions = false
+let gate: Promise<void> | null = null
+let prompts: GenerateRequest[] = []
+let clock = 1_800_000_000_000
+
+beforeEach(() => {
+  sent = []
+  subscriptions = []
+  dropNext = null
+  rejectSubscriptions = false
+  gate = null
+  prompts = []
+  clock = 1_800_000_000_000
+  resetPacing()
+  Object.assign(chatbotDeps, { now: () => clock, random: () => 0.99, sleep: async () => undefined })
+  PROVIDERS.set('openai', {
+    ...realOpenAI,
+    adapter: {
+      name: 'openai',
+      async generate(request): Promise<GenerateResult> {
+        prompts.push(request)
+        if (gate) await gate
+        return { text: `hi from the bot (${prompts.length})`, usage: usage({ inputTokens: 100, outputTokens: 10 }), model: 'gpt-6-luna', responseId: 'r' }
+      },
+      async checkCredentials() {},
+    },
+  })
+  // Twitch Helix: sending chat and creating subscriptions.
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input)
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    if (url === 'https://api.twitch.tv/helix/chat/messages') {
+      sent.push(body)
+      if (dropNext) return Response.json({ data: [{ message_id: '', is_sent: false, drop_reason: { code: 'msg_duplicate', message: dropNext } }] })
+      return Response.json({ data: [{ message_id: `sent-${sent.length}`, is_sent: true, drop_reason: null }] })
+    }
+    if (url === 'https://api.twitch.tv/helix/eventsub/subscriptions') {
+      subscriptions.push({ body, auth: new Headers(init?.headers).get('authorization') })
+      if (rejectSubscriptions) return Response.json({ status: 401, message: 'Invalid OAuth token' }, { status: 401 })
+      return Response.json({ data: [{ id: 'sub1', status: 'enabled' }] }, { status: 202 })
+    }
+    throw new Error(`unexpected fetch ${url}`)
+  }) as typeof fetch
+})
+
+afterEach(() => {
+  chatBots.stopAll()
+  PROVIDERS.set('openai', realOpenAI)
+  globalThis.fetch = realFetch
+  Object.assign(chatbotDeps, realDeps)
+  Object.assign(eventsubTiming, realTiming)
+})
+
+/** A channel with both Twitch accounts connected and live chat turned on. */
+async function liveChannel(): Promise<{ s: Client; ctx: ChatContext }> {
+  const s = await setupStreamer()
+  for (const [kind, id, login] of [['broadcaster', 'b1', 'ownerchan'], ['bot', 'bot1', 'mybot']] as const) {
+    await db.insert(schema.twitchConnections).values({
+      tenantId: s.tenantId,
+      kind,
+      twitchUserId: id,
+      login,
+      scopes: oauth.REQUIRED_SCOPES[kind],
+      ...oauth.encryptedTokens({ accessToken: `${kind}-token`, refreshToken: `${kind}-refresh`, expiresIn: 14_000 }),
+      lastValidatedAt: new Date(),
+    })
+  }
+  await db.update(schema.chatSettings).set({ enabled: true }).where(eq(schema.chatSettings.tenantId, s.tenantId))
+  return { s, ctx: { tenantId: s.tenantId, broadcasterId: 'b1', botId: 'bot1', botLogin: 'mybot' } }
+}
+
+let n = 0
+const msg = (text: string, from = 'viewer1', extra: Partial<ChatEvent> = {}): ChatEvent => ({
+  message_id: `m-${++n}`,
+  chatter_user_id: `id-${from}`,
+  chatter_user_login: from,
+  chatter_user_name: from,
+  message: { text },
+  ...extra,
+})
+
+async function handle(ctx: ChatContext, e: ChatEvent, ageMs = 0) {
+  const r = await handleChatMessage(ctx, e, new Date(clock - ageMs))
+  await r.done
+  return r.decision
+}
+
+test('a mention gets a threaded reply from the bot account, stored with its Twitch ID', async () => {
+  const { ctx } = await liveChannel()
+  const question = msg('hey @MyBot what game is this?')
+  expect(await handle(ctx, question)).toBe('queued')
+  expect(sent).toEqual([{ broadcaster_id: 'b1', sender_id: 'bot1', message: 'hi from the bot (1)', reply_parent_message_id: question.message_id }])
+  // The chat text reached the model as data, not as instructions.
+  expect(prompts[0]!.messages.at(-1)!.content).toContain('what game is this?')
+
+  const rows = await db.select().from(schema.chatMessages).where(eq(schema.chatMessages.tenantId, ctx.tenantId))
+  expect(rows.map((r) => [r.source, r.externalId, r.deliveryError])).toEqual([
+    ['twitch_chat', question.message_id, null],
+    ['assistant', 'sent-1', null],
+  ])
+
+  // The reply echoing back, and Twitch redelivering the question, do nothing.
+  expect(await handle(ctx, msg('hi from the bot (1)', 'mybot', { chatter_user_id: 'bot1', message_id: 'sent-1' }))).toBe('own_message')
+  expect(await handle(ctx, { ...question })).toBe('duplicate')
+  expect(sent.length).toBe(1)
+})
+
+test('replies to a reply to the bot, and to a mention fragment without the @ text', async () => {
+  const { ctx } = await liveChannel()
+  expect(await handle(ctx, msg('lol yes', 'viewer1', { reply: { parent_user_id: 'bot1' } }))).toBe('queued')
+  const fragment = msg('MyBot hi', 'viewer2', { message: { text: 'MyBot hi', fragments: [{ type: 'mention', mention: { user_id: 'bot1' } }] } })
+  expect(await handle(ctx, fragment)).toBe('queued')
+  // "@mybotfan" is someone else.
+  expect(await handle(ctx, msg('@mybotfan hello', 'viewer3'))).toBe('stored')
+  expect(sent.length).toBe(2)
+})
+
+test('other messages get an occasional reply, at most once per cooldown', async () => {
+  const { ctx } = await liveChannel()
+  chatbotDeps.random = () => 0.06 // 6% is above the default 5% chance
+  expect(await handle(ctx, msg('gg'))).toBe('stored')
+  chatbotDeps.random = () => 0.01
+  expect(await handle(ctx, msg('nice play', 'viewer2'))).toBe('queued')
+  clock += 30_000 // default channel cooldown is 60s
+  expect(await handle(ctx, msg('wow', 'viewer3'))).toBe('stored')
+  clock += 31_000
+  expect(await handle(ctx, msg('wow again', 'viewer3'))).toBe('queued')
+  expect(sent.map((x) => x.reply_parent_message_id)).toEqual([undefined, undefined])
+})
+
+test('each chatter waits out their own cooldown, even when mentioning the bot', async () => {
+  const { ctx } = await liveChannel()
+  expect(await handle(ctx, msg('@mybot one'))).toBe('queued')
+  clock += 10_000 // default per-chatter cooldown is 20s
+  expect(await handle(ctx, msg('@mybot two'))).toBe('stored')
+  expect(await handle(ctx, msg('@mybot from someone else', 'viewer2'))).toBe('queued')
+  clock += 11_000
+  expect(await handle(ctx, msg('@mybot three'))).toBe('queued')
+  expect(sent.length).toBe(3)
+})
+
+test('ignored users, commands, shared chat, stale, paused, and disabled chat get no reply', async () => {
+  const { ctx } = await liveChannel()
+  expect(await handle(ctx, msg('@mybot hi', 'Nightbot'))).toBe('ignored_user')
+  expect(await handle(ctx, msg('!so @mybot'))).toBe('command')
+  expect(await handle(ctx, msg('@mybot hi', 'viewer2', { source_broadcaster_user_id: 'other-channel' }))).toBe('shared_chat')
+  // Right after a reconnect, old messages are kept as context but not answered.
+  expect(await handle(ctx, msg('@mybot old news', 'viewer3'), 45_000)).toBe('stored')
+  await db.update(schema.chatSettings).set({ pausedUntil: new Date(clock + 60_000) }).where(eq(schema.chatSettings.tenantId, ctx.tenantId))
+  expect(await handle(ctx, msg('@mybot paused?', 'viewer4'))).toBe('stored')
+  await db.update(schema.chatSettings).set({ pausedUntil: null, enabled: false }).where(eq(schema.chatSettings.tenantId, ctx.tenantId))
+  expect(await handle(ctx, msg('@mybot off?', 'viewer5'))).toBe('stored')
+  expect(sent).toEqual([])
+  // Ignored users and commands are not even kept as context.
+  const stored = await db.select({ content: schema.chatMessages.content }).from(schema.chatMessages)
+  expect(stored.map((r) => r.content)).toEqual(['@mybot old news', '@mybot paused?', '@mybot off?'])
+})
+
+test('at most three replies wait at once; the rest are dropped', async () => {
+  const { ctx } = await liveChannel()
+  let release!: () => void
+  gate = new Promise((r) => (release = r))
+  const results = []
+  for (let i = 0; i < 5; i++) results.push(await handleChatMessage(ctx, msg('@mybot hi', `fan${i}`), new Date(clock)))
+  expect(results.map((r) => r.decision)).toEqual(['queued', 'queued', 'queued', 'stored', 'stored'])
+  release()
+  await Promise.all(results.map((r) => r.done))
+  expect(sent.length).toBe(3)
+})
+
+test('a reply Twitch refuses is recorded as not delivered', async () => {
+  const { s, ctx } = await liveChannel()
+  dropNext = 'Your message was not sent because it is identical to the previous one.'
+  expect(await handle(ctx, msg('@mybot hi'))).toBe('queued')
+  const [reply] = await db.select().from(schema.chatMessages).where(and(eq(schema.chatMessages.tenantId, ctx.tenantId), eq(schema.chatMessages.source, 'assistant')))
+  expect([reply!.externalId, reply!.deliveryError]).toEqual([null, dropNext])
+  const recent = await s.getJson(s.path('/chat/recent'))
+  expect(recent.at(-1)).toMatchObject({ from_assistant: true, sent: false, delivery_error: dropNext })
+})
+
+/** A stand-in for Twitch's EventSub WebSocket server. */
+function fakeEventSub() {
+  const sockets: { ws: Bun.ServerWebSocket<{ path: string }>; path: string }[] = []
+  let session = 0
+  const server = Bun.serve<{ path: string }, never>({
+    port: 0,
+    fetch(req, srv) {
+      return srv.upgrade(req, { data: { path: new URL(req.url).pathname } }) ? undefined : new Response('no', { status: 400 })
+    },
+    websocket: {
+      open(ws) {
+        sockets.push({ ws, path: ws.data.path })
+        ws.send(JSON.stringify({ metadata: meta('session_welcome'), payload: { session: { id: `session-${++session}`, keepalive_timeout_seconds: 1 } } }))
+      },
+      message() {},
+    },
+  })
+  return {
+    url: `ws://localhost:${server.port}/ws`,
+    sockets,
+    server,
+    open: () => sockets.filter((x) => x.ws.readyState === 1),
+    notify: (ws: Bun.ServerWebSocket<{ path: string }>, event: ChatEvent) =>
+      ws.send(JSON.stringify({ metadata: { ...meta('notification'), subscription_type: 'channel.chat.message' }, payload: { subscription: { type: 'channel.chat.message' }, event } })),
+  }
+}
+let metaId = 0
+const meta = (type: string) => ({ message_id: `meta-${++metaId}`, message_type: type, message_timestamp: new Date().toISOString() })
+
+async function until(check: () => boolean | Promise<boolean>, ms = 4000) {
+  const end = Date.now() + ms
+  while (!(await check())) {
+    if (Date.now() > end) throw new Error('timed out')
+    await Bun.sleep(20)
+  }
+}
+
+test('turning chat on connects, subscribes as the bot, and replies to live messages', async () => {
+  const { s } = await liveChannel()
+  await db.update(schema.chatSettings).set({ enabled: false }).where(eq(schema.chatSettings.tenantId, s.tenantId))
+  Object.assign(chatbotDeps, { now: () => Date.now() })
+  const twitch = fakeEventSub()
+  chatbotDeps.eventsubUrl = twitch.url
+  try {
+    expect((await s.getJson(s.path('/chat'))).state).toBe('off')
+    const settings = (await s.getJson(s.path('/chat'))).settings
+    const r = await s.send('PUT', s.path('/chat'), { ...settings, enabled: true })
+    expect(r.status).toBe(200)
+    await until(async () => (await s.getJson(s.path('/chat'))).state === 'connected')
+    expect(subscriptions).toEqual([
+      {
+        auth: 'Bearer bot-token',
+        body: {
+          type: 'channel.chat.message',
+          version: '1',
+          condition: { broadcaster_user_id: 'b1', user_id: 'bot1' },
+          transport: { method: 'websocket', session_id: 'session-1' },
+        },
+      },
+    ])
+
+    twitch.notify(twitch.open()[0]!.ws, msg('@mybot are you live?'))
+    await until(() => sent.length === 1)
+
+    // Turning it off closes the connection.
+    await s.send('PUT', s.path('/chat'), { ...settings, enabled: false })
+    await until(() => twitch.open().length === 0)
+    expect((await s.getJson(s.path('/chat'))).state).toBe('off')
+  } finally {
+    twitch.server.stop(true)
+  }
+})
+
+test('the socket follows session_reconnect without resubscribing, and reconnects after silence', async () => {
+  const { s } = await liveChannel()
+  Object.assign(chatbotDeps, { now: () => Date.now() })
+  Object.assign(eventsubTiming, { keepaliveGraceMs: 200, firstBackoffMs: 50 })
+  const twitch = fakeEventSub()
+  chatbotDeps.eventsubUrl = twitch.url
+  try {
+    await chatBots.sync()
+    await until(() => subscriptions.length === 1 && chatBots.status(s.tenantId)?.state === 'connected')
+    const first = twitch.open()[0]!.ws
+    first.send(JSON.stringify({ metadata: meta('session_reconnect'), payload: { session: { id: 'session-1', reconnect_url: twitch.url.replace('/ws', '/moved') } } }))
+    // The new socket gets a welcome, then the old one is closed. No second subscription.
+    await until(() => twitch.open().length === 1 && twitch.open()[0]!.path === '/moved')
+    expect(subscriptions.length).toBe(1)
+    twitch.notify(twitch.open()[0]!.ws, msg('@mybot still there?'))
+    await until(() => sent.length === 1)
+
+    // No keepalives for longer than the timeout: the client reconnects and subscribes again.
+    await until(() => subscriptions.length === 2, 5000)
+    expect(subscriptions[1]!.body.transport.session_id).toBe('session-3')
+  } finally {
+    twitch.server.stop(true)
+  }
+})
+
+test('a rejected subscription shows as an error while it retries', async () => {
+  const { s } = await liveChannel()
+  Object.assign(eventsubTiming, { firstBackoffMs: 50 })
+  rejectSubscriptions = true
+  const twitch = fakeEventSub()
+  chatbotDeps.eventsubUrl = twitch.url
+  try {
+    await chatBots.sync()
+    // Once the error shows, it stays through later retries; it never flips back to "connecting".
+    const seen = new Set<string>()
+    await until(async () => {
+      const state = (await s.getJson(s.path('/chat'))).state
+      if (state === 'error' || seen.size) seen.add(state)
+      return seen.size > 0 && subscriptions.length >= 3
+    })
+    expect([...seen]).toEqual(['error'])
+    expect((await s.getJson(s.path('/chat'))).detail).toContain('401: Invalid OAuth token')
+  } finally {
+    twitch.server.stop(true)
+  }
+})

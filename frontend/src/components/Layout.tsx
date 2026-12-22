@@ -115,7 +115,7 @@ export default function Layout() {
           <p className="flex items-center gap-1.5 text-xs font-medium text-text/90">
             <Sparkles size={13} className="text-violet-300" /> Coming soon
           </p>
-          <p className="mt-0.5 text-xs text-muted">Live chat, voice, and OBS are coming.</p>
+          <p className="mt-0.5 text-xs text-muted">Voice commands and OBS control are coming.</p>
         </div>
         <div className="flex items-center gap-1 border-t border-line px-2 py-2">
           <NavLink

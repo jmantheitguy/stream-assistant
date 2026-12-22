@@ -166,6 +166,26 @@ export const budgetSettings = pgTable('budget_settings', {
   nonessentialCutoffPct: integer('nonessential_cutoff_pct').notNull().default(90),
 })
 
+/** How the bot takes part in live Twitch chat. Off until the streamer turns it on. */
+export const chatSettings = pgTable('chat_settings', {
+  tenantId: tenantFk().primaryKey(),
+  enabled: boolean('enabled').notNull().default(false),
+  // Replies to messages that @mention the bot or reply to it.
+  replyToMentions: boolean('reply_to_mentions').notNull().default(true),
+  // Chance, in percent, of joining in on any other message.
+  randomReplyPct: integer('random_reply_pct').notNull().default(5),
+  // Minimum gap between unprompted replies, and between replies to the same chatter.
+  cooldownSeconds: integer('cooldown_seconds').notNull().default(60),
+  userCooldownSeconds: integer('user_cooldown_seconds').notNull().default(20),
+  // Twitch logins, lowercase. Other bots are ignored by default.
+  ignoredUsers: jsonb('ignored_users')
+    .$type<string[]>()
+    .notNull()
+    .default(['nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot', 'wizebot', 'soundalerts', 'sery_bot']),
+  pausedUntil: ts('paused_until'),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+})
+
 /** An API key encrypted with ENCRYPTION_KEY. The plaintext never leaves the server. */
 export const providerCredentials = pgTable(
   'provider_credentials',
@@ -240,10 +260,18 @@ export const chatMessages = pgTable(
     content: text('content').notNull(),
     isSimulated: boolean('is_simulated').notNull().default(false),
     aiRequestId: uuid('ai_request_id').references(() => aiRequests.id),
+    // Twitch's message ID, for chat read from or sent to Twitch. Unique per channel, so a
+    // redelivered event, or the bot's own reply echoing back, is stored and handled once.
+    externalId: varchar('external_id', { length: 64 }),
+    // For an assistant reply that Twitch did not post: why.
+    deliveryError: varchar('delivery_error', { length: 200 }),
     // clock_timestamp, not now(): messages written in one transaction must still order.
     createdAt: ts('created_at').notNull().default(sql`clock_timestamp()`),
   },
-  (t) => [index('chat_messages_tenant_created_idx').on(t.tenantId, t.createdAt)],
+  (t) => [
+    index('chat_messages_tenant_created_idx').on(t.tenantId, t.createdAt),
+    uniqueIndex('chat_messages_tenant_external_idx').on(t.tenantId, t.externalId),
+  ],
 )
 
 /** Records that a spending threshold was crossed, so each alert fires once per month. */

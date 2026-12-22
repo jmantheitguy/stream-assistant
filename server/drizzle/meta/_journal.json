@@ -36,6 +36,13 @@
       "when": 1797964416082,
       "tag": "0004_owner_uniqueness",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797964973481,
+      "tag": "0005_live_chat",
+      "breakpoints": true
     }
   ]
 }
