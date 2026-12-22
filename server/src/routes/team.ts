@@ -377,7 +377,7 @@ async function findInvite(token: string) {
   const [invite] = await db
     .select({ invite: i, tenant_name: schema.tenants.name, invited_by: schema.user.name })
     .from(i)
-    .innerJoin(schema.tenants, eq(schema.tenants.id, i.tenantId))
+    .leftJoin(schema.tenants, eq(schema.tenants.id, i.tenantId))
     .leftJoin(schema.user, eq(schema.user.id, i.createdBy))
     .where(and(eq(i.tokenHash, hashToken(token)), isNull(i.acceptedAt), gt(i.expiresAt, new Date())))
   if (!invite) throw new HttpError(404, INVALID)

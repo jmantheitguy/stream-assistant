@@ -1,4 +1,4 @@
-import { Activity, BarChart3, Bot, ChevronsUpDown, Cpu, KeyRound, LayoutDashboard, LogOut, MessagesSquare, Sparkles, Tv, Users } from 'lucide-react'
+import { Activity, BarChart3, Bot, ChevronsUpDown, Cpu, KeyRound, LayoutDashboard, LogOut, MessagesSquare, Sparkles, Tv, UserCog, Users } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router'
 import { roleLabel, type Permission } from '../lib/api'
 import { useAuth } from '../lib/auth'
@@ -7,7 +7,7 @@ import { cn } from './ui'
 
 // Pages without `needs` are open to everyone with access (read-only without the permission);
 // the others need one of the listed permissions.
-const nav: { to: string; label: string; icon: typeof Bot; needs?: Permission[] | 'owner' }[] = [
+const nav: { to: string; label: string; icon: typeof Bot; needs?: Permission[] | 'owner' | 'admin' }[] = [
   { to: '/', label: 'Overview', icon: LayoutDashboard },
   { to: '/personality', label: 'Personality', icon: Bot },
   { to: '/playground', label: 'Chat playground', icon: MessagesSquare, needs: ['playground'] },
@@ -16,6 +16,7 @@ const nav: { to: string; label: string; icon: typeof Bot; needs?: Permission[] |
   { to: '/ai', label: 'AI & budget', icon: Cpu, needs: ['ai_budget', 'api_keys'] },
   { to: '/team', label: 'Team access', icon: Users, needs: 'owner' },
   { to: '/activity', label: 'Activity log', icon: Activity, needs: ['activity'] },
+  { to: '/users', label: 'Users', icon: UserCog, needs: 'admin' },
 ]
 
 const NEW_CHANNEL = '__new'
@@ -78,7 +79,7 @@ function SetupBanner() {
 
 export default function Layout() {
   const { me, tenantId, can, isOwner, signOut } = useAuth()
-  const items = nav.filter((n) => !n.needs || (n.needs === 'owner' ? isOwner : n.needs.some(can)))
+  const items = nav.filter((n) => !n.needs || (n.needs === 'admin' ? !!me?.is_platform_admin : n.needs === 'owner' ? isOwner : n.needs.some(can)))
   const hasKey = useHasAIKey(tenantId)
   const { pathname } = useLocation()
   const initials = (me?.display_name || me?.email || '?').slice(0, 1).toUpperCase()

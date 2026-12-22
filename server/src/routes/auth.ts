@@ -6,7 +6,7 @@ import { APIError } from 'better-auth'
 import { and, asc, count, eq, gt, isNull, sql } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
-import { auth, passwordChangedEmail, twitchLoginEnabled } from '../auth'
+import { ACCOUNT_DISABLED, auth, passwordChangedEmail, twitchLoginEnabled } from '../auth'
 import { config } from '../config'
 import { db, schema } from '../db'
 import { emailEnabled, sendEmail } from '../email'
@@ -31,7 +31,27 @@ const SetupBody = z.object({
   channel_name: z.string().min(1).max(100),
 })
 
-const LoginBody = z.object({ email, password: z.string().max(200) })
+// `login` is an email, or the name of the channel the account owns. `email` is the older field name.
+const LoginBody = z
+  .object({ login: z.string().trim().min(1).max(254).optional(), email: z.string().trim().min(1).max(254).optional(), password: z.string().max(200) })
+  .refine((b) => b.login ?? b.email, 'Enter your email or channel name')
+  .transform((b) => ({ login: (b.login ?? b.email)!.toLowerCase(), password: b.password }))
+
+/**
+ * The email to sign in with. A channel name only counts when exactly one owner's channel has it;
+ * otherwise it matches nothing and the sign-in fails like a wrong password.
+ */
+async function loginEmail(login: string): Promise<string> {
+  if (login.includes('@')) return login
+  const owners = await db
+    .select({ email: schema.user.email })
+    .from(schema.tenants)
+    .innerJoin(schema.memberships, and(eq(schema.memberships.tenantId, schema.tenants.id), eq(schema.memberships.role, 'streamer')))
+    .innerJoin(schema.user, eq(schema.user.id, schema.memberships.userId))
+    .where(sql`lower(${schema.tenants.name}) = ${login}`)
+    .limit(2)
+  return owners.length === 1 ? owners[0]!.email : `${login}@unknown.invalid`
+}
 
 const PasswordBody = z.object({ current_password: z.string().max(200), new_password: newPassword })
 
@@ -76,6 +96,11 @@ export async function claimGrants(tx: Tx | typeof db, userId: string, emailAddre
     .from(i)
     .where(and(eq(i.email, emailAddress), isNull(i.acceptedAt), gt(i.expiresAt, new Date())))
   for (const grant of pending) {
+    // An account invite only creates the account; it is used up once that happens.
+    if (!grant.tenantId || !grant.role) {
+      await tx.update(i).set({ acceptedBy: userId, acceptedAt: new Date() }).where(eq(i.id, grant.id))
+      continue
+    }
     const joined = await tx
       .insert(schema.memberships)
       .values({ userId, tenantId: grant.tenantId, role: grant.role, permissions: grant.permissions, teamRoleId: grant.teamRoleId })
@@ -160,19 +185,22 @@ export const authRoutes = new Hono<AppEnv>()
   .post('/login', async (c) => {
     const body = await parseBody(c, LoginBody)
     const ip = clientIp(c) ?? 'unknown'
-    if (!((await loginLimiter.allow(`ip:${ip}`)) && (await loginLimiter.allow(`email:${body.email}`)))) {
+    const address = await loginEmail(body.login)
+    if (!((await loginLimiter.allow(`ip:${ip}`)) && (await loginLimiter.allow(`email:${address}`)))) {
       throw new HttpError(429, 'Too many sign-in attempts. Try again later.')
     }
     try {
-      const session = await signIn(c, body.email, body.password)
+      const session = await signIn(c, address, body.password)
       await audit(db, 'auth.login', { actorUserId: session.user.id, ip })
       await claimGrants(db, session.user.id, session.user.email, ip)
       return c.json(await me(session.user, session.token))
     } catch (err) {
       if (!(err instanceof APIError)) throw err
-      const [known] = await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, body.email))
-      await audit(db, 'auth.login_failed', { actorUserId: known?.id ?? null, ip, details: { email: body.email } })
-      throw new HttpError(401, 'Incorrect email or password')
+      // Raised by the session hook in auth.ts, only after the password matched.
+      if (err.body?.code === ACCOUNT_DISABLED) throw new HttpError(403, 'This account is disabled. Contact the administrator.')
+      const [known] = await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, address))
+      await audit(db, 'auth.login_failed', { actorUserId: known?.id ?? null, ip, details: { login: body.login } })
+      throw new HttpError(401, 'Incorrect email, channel name, or password')
     }
   })
 

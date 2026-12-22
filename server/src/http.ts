@@ -59,6 +59,8 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 export const requireAuth: MiddlewareHandler<AppEnv> = createMiddleware<AppEnv>(async (c, next) => {
   const session = await auth.api.getSession({ headers: c.req.raw.headers })
   if (!session) throw new HttpError(401, 'Not signed in')
+  // Disabling deletes sessions; this also covers one created in the same instant.
+  if (session.user.disabledAt) throw new HttpError(401, 'Not signed in')
   // Cookies are SameSite=Lax; the header additionally blocks cross-site form posts.
   if (!SAFE_METHODS.has(c.req.method)) {
     if (!safeEqual(c.req.header('x-csrf-token') ?? '', csrfFor(session.session.token))) {
@@ -104,6 +106,12 @@ function requireTenant(rule: Rule): MiddlewareHandler<AppEnv> {
     throw new HttpError(404, 'Not found')
   })
 }
+
+/** Platform administrators only: managing every account on this server. */
+export const platformAdmin: MiddlewareHandler<AppEnv> = createMiddleware<AppEnv>(async (c, next) => {
+  if (!c.get('auth').user.isPlatformAdmin) throw new HttpError(404, 'Not found')
+  await next()
+})
 
 /** The channel owner: who has access, and transferring the channel. */
 export const ownerOnly = requireTenant({ owner: true })

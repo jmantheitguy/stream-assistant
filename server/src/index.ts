@@ -10,6 +10,7 @@ import { db, schema } from './db'
 import { type AppEnv, HttpError, requireAuth } from './http'
 import { startDailyCleanup } from './jobs'
 import { log } from './log'
+import { adminRoutes } from './routes/admin'
 import { authRoutes } from './routes/auth'
 import { chatRoutes } from './routes/chat'
 import { idle as discordIdle } from './discord'
@@ -75,6 +76,7 @@ app.route('/api/twitch', twitchCallback)
 app.route('/api/discord', discordCallback)
 app.route('/api/invites', inviteRoutes)
 app.route('/api/channels', channelRoutes)
+app.route('/api/admin', adminRoutes)
 
 app.all('/api/*', (c) => c.json({ detail: 'Not found' }, 404))
 

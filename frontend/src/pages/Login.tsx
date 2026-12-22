@@ -119,7 +119,11 @@ export default function Login({ forgot = false }: { forgot?: boolean }) {
             <TextField label="Channel name" name="channel_name" required maxLength={100} hint="Your Twitch channel or brand name." />
           </>
         )}
-        <TextField label="Email" name="email" type="email" required autoComplete="email" />
+        {needsSetup ? (
+          <TextField label="Email" name="email" type="email" required autoComplete="email" />
+        ) : (
+          <TextField label="Email or channel name" name="login" required maxLength={254} autoComplete="username" autoCapitalize="none" spellCheck={false} />
+        )}
         <div>
           <TextField
             label="Password"

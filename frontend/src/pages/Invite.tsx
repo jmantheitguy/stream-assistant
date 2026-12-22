@@ -6,9 +6,9 @@ import { api, permissionLabel, PRESETS, roleLabel, type Me, type Permission, typ
 import { useAuth } from '../lib/auth'
 
 interface InviteInfo {
-  tenant_id: string
-  tenant_name: string
-  role: Role
+  tenant_id: string | null
+  tenant_name: string | null
+  role: Role | null
   permissions: Permission[]
   team_role: string | null
   email: string
@@ -34,7 +34,7 @@ export default function InvitePage({ token }: { token: string }) {
 
   /** Opens the dashboard on the channel just joined. */
   function joined(value: Me) {
-    if (info && value.memberships.some((m) => m.tenant_id === info.tenant_id)) switchChannel(info.tenant_id)
+    if (info?.tenant_id && value.memberships.some((m) => m.tenant_id === info.tenant_id)) switchChannel(info.tenant_id)
     signedIn(value)
     navigate('/', { replace: true })
   }
@@ -72,6 +72,9 @@ export default function InvitePage({ token }: { token: string }) {
     )
   }
   if (!info) return null
+
+  // An account invite from the server's administrator: no channel comes with it.
+  if (!info.tenant_name || !info.role) return <AccountInvite info={info} base={base} attempt={attempt} busy={busy} error={error} me={me} signOut={signOut} />
 
   const preset = info.permissions.length === PRESETS.manager.length && PRESETS.manager.every((p) => info.permissions.includes(p))
   const role = info.team_role ?? (preset || !info.permissions.length ? roleLabel[info.role].toLowerCase() : 'team member')
@@ -142,6 +145,61 @@ export default function InvitePage({ token }: { token: string }) {
         <Button type="submit" className="w-full" disabled={busy}>
           {busy ? 'Please wait…' : mode === 'new' ? 'Create account and join' : 'Sign in and join'}
         </Button>
+      </form>
+    </Shell>
+  )
+}
+
+/** A sign-up link from the server's administrator. It creates an account, then the person makes their channel. */
+function AccountInvite({
+  info,
+  base,
+  attempt,
+  busy,
+  error,
+  me,
+  signOut,
+}: {
+  info: InviteInfo
+  base: string
+  attempt: (action: () => Promise<Me>) => void
+  busy: boolean
+  error: string
+  me: Me | null
+  signOut: () => Promise<void>
+}) {
+  const navigate = useNavigate()
+  const description = `${info.invited_by ?? 'The administrator'} invited ${info.email} to create a Stream Assistant account.`
+  if (me) {
+    return (
+      <Shell title="You already have an account" description={description}>
+        <div className="space-y-4 rounded-xl border border-line bg-panel p-6">
+          <p className="text-[13px] text-muted">
+            Signed in as <span className="font-medium text-text">{me.email}</span>. This link only creates new accounts.
+          </p>
+          <Button className="w-full" onClick={() => navigate('/', { replace: true })}>Open the dashboard</Button>
+          <button type="button" onClick={signOut} className="w-full text-center text-[13px] text-muted hover:text-text">
+            Sign out
+          </button>
+        </div>
+      </Shell>
+    )
+  }
+  return (
+    <Shell title="Create your account" description={description}>
+      <form
+        onSubmit={(e: FormEvent<HTMLFormElement>) => {
+          e.preventDefault()
+          const form = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>
+          attempt(() => api<Me>('POST', `${base}/accept-new`, { display_name: form.display_name, password: form.password }))
+        }}
+        className="space-y-4 rounded-xl border border-line bg-panel p-6"
+      >
+        <TextField label="Email" value={info.email} readOnly disabled hint="The invite was sent to this email." />
+        <TextField label="Your name" name="display_name" required maxLength={100} autoComplete="name" />
+        <TextField label="Password" name="password" type="password" required minLength={12} maxLength={200} autoComplete="new-password" hint="At least 12 characters. You’ll set up your channel next." />
+        {error && <Notice tone="error">{error}</Notice>}
+        <Button type="submit" className="w-full" disabled={busy}>{busy ? 'Please wait…' : 'Create account'}</Button>
       </form>
     </Shell>
   )

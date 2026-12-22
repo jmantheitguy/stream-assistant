@@ -36,6 +36,8 @@ export const user = pgTable('user', {
   emailVerified: boolean('email_verified').notNull().default(false),
   image: text('image'),
   isPlatformAdmin: boolean('is_platform_admin').notNull().default(false),
+  // Set by a platform admin. A disabled account has no sessions and cannot sign in.
+  disabledAt: ts('disabled_at'),
   createdAt: ts('created_at').notNull().defaultNow(),
   updatedAt: ts('updated_at').notNull().defaultNow(),
 })
@@ -371,10 +373,11 @@ export const invites = pgTable(
   'invites',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    tenantId: tenantFk(),
+    // Null for an account invite from a platform admin: it creates the account and nothing else.
+    tenantId: uuid('tenant_id').references(() => tenants.id, { onDelete: 'cascade' }),
     email: text('email').notNull(),
     tokenHash: bytea('token_hash').notNull().unique(),
-    role: roleEnum('role').notNull(),
+    role: roleEnum('role'),
     permissions: jsonb('permissions').$type<Permission[]>().notNull().default([]),
     teamRoleId: uuid('team_role_id').references(() => teamRoles.id, { onDelete: 'set null' }),
     createdBy: text('created_by').references(() => user.id, { onDelete: 'set null' }),

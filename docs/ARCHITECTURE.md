@@ -59,10 +59,10 @@ Every streamer-owned table has `tenant_id`, and every query filters on it. Acces
 | Table | Purpose |
 | --- | --- |
 | `tenants` | A streamer's channel workspace. |
-| `user`, `account`, `session`, `verification` | Better Auth's tables: dashboard accounts (`is_platform_admin` added), password hashes, and login sessions. |
+| `user`, `account`, `session`, `verification` | Better Auth's tables: dashboard accounts (`is_platform_admin` and `disabled_at` added), password hashes, and login sessions. |
 | `memberships` | Each user's access per tenant: `streamer` (owner) or a delegate with its own permission list or a custom role (`team_role_id`, which then sets the permissions). `role` is `manager` when a delegate can change anything, else `moderator`. An account owns at most one tenant and can be a delegate in any number. |
 | `team_roles` | Custom roles per tenant: a name, dashboard permissions, and Twitch usernames used by chat command rules. |
-| `invites` | Access granted to an email with no account yet: permissions or a custom role, a hash of the sign-up link's token, 14-day expiry. Claimed when that email signs up or signs in. |
+| `invites` | Access granted to an email with no account yet: permissions or a custom role (both empty, with no channel, for an admin's account-only invite), a hash of the sign-up link's token, 14-day expiry. Claimed when that email signs up or signs in. |
 | `personalities` | Name, persona, lore, style, humor, length, language, phrases, boundaries, knowledge, pronunciations. |
 | `ai_settings` | Provider, model, fallback, max output and input tokens, reasoning effort, timeout, retries, context size. |
 | `budget_settings` | Monthly and daily caps, hourly request limit, chat cutoff percentage. |
@@ -87,7 +87,7 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 | --- | --- | --- |
 | `GET /health/live`, `GET /health/ready` | public | Liveness, and readiness including the database. |
 | `GET /auth/setup-status`, `POST /auth/setup` | public, setup token | Create the first admin and channel, once. |
-| `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | public / signed in | Sessions; `me` returns the CSRF token and memberships. Other `/auth/*` paths are Better Auth's, such as `get-session`. |
+| `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | public / signed in | Sessions; login takes `login` (an email, or a channel name that exactly one channel has) and refuses disabled accounts; `me` returns the CSRF token and memberships. Other `/auth/*` paths are Better Auth's, such as `get-session`. |
 | `POST /auth/password` | signed in | Change password; needs the current one, signs out other devices, and emails a notice. |
 | `POST /auth/twitch/sign-in`, `POST /auth/twitch/link`, `DELETE /auth/twitch` | public / signed in | Sign in with Twitch. Works only for an account that linked Twitch from its Account page: it never creates accounts or links by matching email. Twitch tokens are not stored. Better Auth finishes the flow at `/auth/callback/twitch`. |
 | `POST /auth/forgot-password`, `POST /auth/reset-password` | public | Email a one-hour, single-use reset link (same answer for unknown emails; 5 per address per hour), then set the new password and sign out every device. Tokens are stored hashed. Off without `RESEND_API_KEY`; `bun src/reset-link.ts <email>` prints a link instead. |
@@ -97,6 +97,8 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 | `POST /tenants/{id}/leave` | delegate | Give up your own access. |
 | `POST /channels` | signed in | Create the channel you own (one per account). |
 | `GET /invites/{token}`, `POST .../accept`, `POST .../accept-new` | public / signed in | Sign-up link: create the account for the invited email, or join with it. |
+| `GET /admin/users`, `POST /admin/invites`, `DELETE /admin/invites/{id}` | platform admin (others get 404) | All accounts with last sign-in and channels, and pending account invites; invite an email to create an account. |
+| `PATCH /admin/users/{id}`, `POST .../reset-link`, `DELETE /admin/users/{id}` | platform admin | Disable or enable (disabling ends sessions), grant or remove admin, copy a reset link, delete an account that owns no channel. Not allowed on yourself. Audited as `admin.*`. |
 | `GET /tenants/{id}/ai-status` | member | Whether replies can run, without key details. |
 | `GET|PUT /tenants/{id}/personality` | member reads, `personality` writes | Personality. |
 | `GET|PUT /tenants/{id}/ai-settings`, `POST .../ai-settings/test` | `ai_budget` or `api_keys` reads and tests, `ai_budget` writes | Model settings; test checks key and model access. |

@@ -3,7 +3,8 @@
 
 import { drizzleAdapter } from '@better-auth/drizzle-adapter'
 import { betterAuth } from 'better-auth'
-import { createAuthMiddleware } from 'better-auth/api'
+import { APIError, createAuthMiddleware } from 'better-auth/api'
+import { eq } from 'drizzle-orm'
 import { config } from './config'
 import { db, schema } from './db'
 import { appUrl, message, sendEmail } from './email'
@@ -11,6 +12,9 @@ import { appUrl, message, sendEmail } from './email'
 const RESET_TTL_SECONDS = 3600
 
 /** Sign in with Twitch uses the same Twitch application as the channel connections. */
+/** Error code when a disabled account tries to sign in (email or Twitch). */
+export const ACCOUNT_DISABLED = 'ACCOUNT_DISABLED'
+
 export const twitchLoginEnabled = !!(config.TWITCH_CLIENT_ID && config.TWITCH_CLIENT_SECRET)
 
 /** Twitch only proves who someone is, so its tokens are dropped instead of stored. */
@@ -60,6 +64,16 @@ export const auth = betterAuth({
     accountLinking: { enabled: true, disableImplicitLinking: true, trustedProviders: ['twitch'], allowDifferentEmails: true },
   },
   databaseHooks: {
+    // No new session for a disabled account, whichever way it signs in.
+    session: {
+      create: {
+        before: async (data) => {
+          const [u] = await db.select({ disabledAt: schema.user.disabledAt }).from(schema.user).where(eq(schema.user.id, data.userId))
+          if (u?.disabledAt) throw new APIError('FORBIDDEN', { message: 'This account is disabled', code: ACCOUNT_DISABLED })
+          return { data }
+        },
+      },
+    },
     account: {
       create: {
         before: async (data) => ({ data: withoutTokens(data) }),
@@ -86,7 +100,12 @@ export const auth = betterAuth({
       await claimGrants(db, user.id, user.email.toLowerCase(), null)
     }),
   },
-  user: { additionalFields: { isPlatformAdmin: { type: 'boolean', defaultValue: false, input: false } } },
+  user: {
+    additionalFields: {
+      isPlatformAdmin: { type: 'boolean', defaultValue: false, input: false },
+      disabledAt: { type: 'date', required: false, input: false },
+    },
+  },
   session: { expiresIn: config.SESSION_TTL_HOURS * 3600 },
   // Sign-in, sign-out, and password changes go through /api/auth/login, /logout, and
   // /password, which add rate limits, audit entries, and the dashboard's response shape.
@@ -127,3 +146,18 @@ export const passwordChangedEmail = (user: { email: string; name: string }) =>
     [`Hi ${user.name},`, 'The password for your Stream Assistant account was just changed, and other devices were signed out.'],
     { label: 'Not you? Reset your password', url: appUrl('/forgot-password') },
   )
+
+/**
+ * A one-hour password reset link, the same record Better Auth creates for an emailed reset,
+ * so /reset-password accepts it. For admins and the CLI when email is off.
+ */
+export async function createResetLink(userId: string): Promise<string> {
+  const { randomBytes } = await import('node:crypto')
+  const token = randomBytes(18).toString('base64url')
+  await (await auth.$context).internalAdapter.createVerificationValue({
+    identifier: `reset-password:${token}`,
+    value: userId,
+    expiresAt: new Date(Date.now() + RESET_TTL_SECONDS * 1000),
+  })
+  return appUrl(`/reset-password?token=${token}`)
+}
