@@ -1,8 +1,8 @@
-import { CheckCircle2, CircleAlert, CircleDashed } from 'lucide-react'
+import { Bot, Radio } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { Badge, Button, Card, Notice, PageHeader } from '../components/ui'
-import { api } from '../lib/api'
+import { Button, Dot, Notice, PageHeader, cn } from '../components/ui'
+import { api, timeAgo } from '../lib/api'
 import { useAuth, useTenantPath } from '../lib/auth'
 
 type Kind = 'broadcaster' | 'bot'
@@ -12,7 +12,6 @@ interface Connection {
   connected: boolean
   login: string | null
   scopes: string[]
-  missing_scopes: string[]
   needs_reconnect: boolean
   problem: string | null
   last_validated_at: string | null
@@ -26,17 +25,25 @@ interface TwitchStatus {
   same_account: boolean
 }
 
-const copy: Record<Kind, { title: string; description: string; signInAs: string }> = {
+const copy: Record<Kind, { step: string; title: string; description: string; icon: typeof Bot }> = {
   broadcaster: {
-    title: 'Broadcaster account',
-    description: 'Your channel. Connecting it lets the bot account work in your chat.',
-    signInAs: 'Sign in to Twitch as your main streaming account.',
+    step: 'Step 1',
+    title: 'Your channel',
+    description: 'Sign in with the account you stream on. This lets your co-host into your chat.',
+    icon: Radio,
   },
   bot: {
+    step: 'Step 2',
     title: 'Chatbot account',
-    description: 'The separate Twitch account your assistant chats as, so replies don’t come from you.',
-    signInAs: 'Sign in to Twitch as the bot account. Twitch will show an account picker; switch accounts there if needed.',
+    description: 'Sign in with a separate account for the co-host, so its messages don’t come from you.',
+    icon: Bot,
   },
+}
+
+function StatusLine({ c }: { c: Connection }) {
+  if (!c.connected) return <span className="flex items-center gap-2 text-[13px] text-muted"><Dot tone="neutral" /> Not connected</span>
+  if (c.needs_reconnect) return <span className="flex items-center gap-2 text-[13px] text-amber-300"><Dot tone="warn" /> Reconnect needed</span>
+  return <span className="flex items-center gap-2 text-[13px] text-emerald-300"><Dot tone="good" /> Connected</span>
 }
 
 export default function TwitchPage() {
@@ -69,7 +76,7 @@ export default function TwitchPage() {
   }
 
   async function run(kind: Kind, action: 'check' | 'disconnect') {
-    if (action === 'disconnect' && !confirm(`Disconnect the ${kind} account? The assistant stops using it right away.`)) return
+    if (action === 'disconnect' && !confirm(`Disconnect this account? Your co-host stops using it right away.`)) return
     setBusy(kind)
     setError('')
     try {
@@ -84,105 +91,76 @@ export default function TwitchPage() {
   }
 
   if (!status) return null
+  const dismiss = (
+    <button className="ml-2 font-medium underline underline-offset-2" onClick={() => setParams({})}>
+      Dismiss
+    </button>
+  )
   return (
     <>
-      <PageHeader
-        title="Twitch"
-        description="Connect two accounts: your broadcaster account, and a separate account the assistant speaks as. Chat reading and replies arrive in Phase 3."
-      />
-      <div className="mb-4 space-y-3">
-        {flashConnected && (
-          <Notice tone="success">
-            {flashConnected === 'bot' ? 'Chatbot' : 'Broadcaster'} account connected.{' '}
-            <button className="underline" onClick={() => setParams({})}>
-              Dismiss
-            </button>
-          </Notice>
-        )}
-        {flashError && (
-          <Notice tone="error">
-            {flashError}{' '}
-            <button className="underline" onClick={() => setParams({})}>
-              Dismiss
-            </button>
-          </Notice>
-        )}
+      <PageHeader title="Twitch" description="Connect two Twitch accounts. Live chat replies turn on in the next release." />
+      <div className="mb-6 space-y-3 empty:hidden">
+        {flashConnected && <Notice tone="success">{flashConnected === 'bot' ? 'Chatbot' : 'Channel'} account connected.{dismiss}</Notice>}
+        {flashError && <Notice tone="error">Couldn’t connect to Twitch: {flashError}{dismiss}</Notice>}
         {error && <Notice tone="error">{error}</Notice>}
         {!status.configured && (
           <Notice tone="warn">
-            Twitch isn’t set up on the server yet. Create an application at dev.twitch.tv/console/apps with the OAuth
-            redirect URL <code className="text-text">{status.redirect_uri}</code>, then set TWITCH_CLIENT_ID and
-            TWITCH_CLIENT_SECRET.
+            Twitch isn’t set up on the server yet. Create an app at dev.twitch.tv/console/apps with the redirect URL{' '}
+            <code className="rounded bg-black/30 px-1 text-amber-50">{status.redirect_uri}</code>, then set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET.
           </Notice>
         )}
-        {status.same_account && (
-          <Notice tone="warn">
-            Both connections use the same Twitch account, so the assistant’s messages will appear to come from you.
-            Connect a separate account as the chatbot.
-          </Notice>
-        )}
+        {status.same_account && <Notice tone="warn">Both steps use the same Twitch account, so your co-host’s messages will look like yours. Use a separate account for the chatbot.</Notice>}
       </div>
       <div className="grid gap-6 lg:grid-cols-2">
         {(['broadcaster', 'bot'] as Kind[]).map((kind) => {
           const c = status[kind]
+          const { step, title, description, icon: Icon } = copy[kind]
           return (
-            <Card
-              key={kind}
-              title={copy[kind].title}
-              description={copy[kind].description}
-              actions={
-                !c.connected ? (
-                  <Badge>
-                    <CircleDashed size={12} /> Not connected
-                  </Badge>
-                ) : c.needs_reconnect ? (
-                  <Badge tone="warn">
-                    <CircleAlert size={12} /> Reconnect needed
-                  </Badge>
-                ) : (
-                  <Badge tone="good">
-                    <CheckCircle2 size={12} /> Connected
-                  </Badge>
-                )
-              }
-            >
-              {c.connected ? (
-                <dl className="space-y-2 text-sm">
-                  <div className="flex justify-between gap-4">
-                    <dt className="text-muted">Account</dt>
-                    <dd className="font-medium">{c.login}</dd>
+            <section key={kind} className="flex flex-col rounded-xl border border-line bg-panel">
+              <div className="flex flex-1 flex-col p-5">
+                <div className="flex items-start justify-between gap-4">
+                  <div className={cn('grid size-10 place-items-center rounded-lg', c.connected ? 'bg-[#9146ff] text-white' : 'bg-[#9146ff]/15 text-[#b98cff]')}>
+                    <Icon size={19} />
                   </div>
-                  <div className="flex justify-between gap-4">
-                    <dt className="text-muted">Permissions</dt>
-                    <dd className="text-right font-mono text-xs">{c.scopes.join(' ')}</dd>
-                  </div>
-                  <div className="flex justify-between gap-4">
-                    <dt className="text-muted">Last checked with Twitch</dt>
-                    <dd>{c.last_validated_at ? new Date(c.last_validated_at).toLocaleString() : '–'}</dd>
-                  </div>
-                  {c.problem && <Notice tone="warn">{c.problem}</Notice>}
-                </dl>
-              ) : (
-                <p className="text-sm text-muted">{copy[kind].signInAs}</p>
-              )}
+                  <StatusLine c={c} />
+                </div>
+                <p className="mt-4 text-xs font-medium text-faint">{step}</p>
+                <h2 className="mt-0.5 text-[15px] font-semibold tracking-tight">{title}</h2>
+                <p className="mt-1 min-h-10 text-[13px] text-muted">{description}</p>
+                {c.connected && (
+                  <dl className="mt-4 divide-y divide-line rounded-lg border border-line text-[13px]">
+                    <div className="flex h-10 items-center justify-between px-3">
+                      <dt className="text-muted">Account</dt>
+                      <dd className="font-medium">{c.login}</dd>
+                    </div>
+                    <div className="flex h-10 items-center justify-between px-3">
+                      <dt className="text-muted">Last checked</dt>
+                      <dd>{c.last_validated_at ? timeAgo(c.last_validated_at) : '–'}</dd>
+                    </div>
+                  </dl>
+                )}
+                {c.problem && <div className="mt-3"><Notice tone="warn">{c.problem}</Notice></div>}
+              </div>
               {isStreamer && (
-                <div className="mt-5 flex flex-wrap gap-2">
-                  <Button onClick={() => connect(kind)} disabled={!status.configured || busy !== null} variant={c.connected && !c.needs_reconnect ? 'secondary' : 'primary'}>
-                    {c.connected ? (c.needs_reconnect ? 'Reconnect' : 'Connect a different account') : 'Connect with Twitch'}
-                  </Button>
-                  {c.connected && (
+                <div className="flex flex-wrap gap-2 border-t border-line px-5 py-4">
+                  {!c.connected || c.needs_reconnect ? (
+                    <button
+                      onClick={() => connect(kind)}
+                      disabled={!status.configured || busy !== null}
+                      className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#9146ff] px-3.5 text-[13px] font-medium text-white hover:bg-[#7c2ff7] disabled:cursor-not-allowed disabled:bg-panel-2 disabled:text-faint"
+                    >
+                      {c.connected ? 'Reconnect' : 'Connect with Twitch'}
+                    </button>
+                  ) : (
                     <>
-                      <Button variant="secondary" onClick={() => run(kind, 'check')} disabled={busy !== null}>
-                        Check connection
-                      </Button>
-                      <Button variant="danger" onClick={() => run(kind, 'disconnect')} disabled={busy !== null}>
-                        Disconnect
-                      </Button>
+                      <Button variant="secondary" onClick={() => run(kind, 'check')} disabled={busy !== null}>Check connection</Button>
+                      <Button variant="ghost" onClick={() => connect(kind)} disabled={busy !== null}>Use a different account</Button>
+                      <Button variant="danger" className="ml-auto" onClick={() => run(kind, 'disconnect')} disabled={busy !== null}>Disconnect</Button>
                     </>
                   )}
                 </div>
               )}
-            </Card>
+            </section>
           )
         })}
       </div>

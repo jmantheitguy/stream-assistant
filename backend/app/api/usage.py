@@ -11,7 +11,7 @@ from sqlalchemy import Date, cast, func, select
 
 from app.ai.budget import day_start, month_start
 from app.deps import DB, ModeratorAccess, StreamerAccess
-from app.models import AIRequest, AuditLog, BudgetAlert, BudgetSettings, RequestStatus
+from app.models import AIRequest, AuditLog, BudgetAlert, BudgetSettings, RequestStatus, User
 
 router = APIRouter(prefix="/api/tenants/{tenant_id}", tags=["usage"])
 
@@ -194,13 +194,29 @@ class AuditOut(BaseModel):
     created_at: datetime
     action: str
     actor_user_id: uuid.UUID | None
+    actor_name: str | None
     ip: str | None
     details: dict[str, Any]
 
 
 @router.get("/audit-logs", response_model=list[AuditOut])
 async def audit_logs(access: StreamerAccess, db: DB, limit: int = 100) -> list[AuditOut]:
-    rows = await db.scalars(
-        select(AuditLog).where(AuditLog.tenant_id == access.tenant_id).order_by(AuditLog.created_at.desc()).limit(min(limit, 500))
+    rows = await db.execute(
+        select(AuditLog, User.display_name)
+        .outerjoin(User, User.id == AuditLog.actor_user_id)
+        .where(AuditLog.tenant_id == access.tenant_id)
+        .order_by(AuditLog.created_at.desc())
+        .limit(min(limit, 500))
     )
-    return [AuditOut.model_validate(r, from_attributes=True) for r in rows]
+    return [
+        AuditOut(
+            id=log.id,
+            created_at=log.created_at,
+            action=log.action,
+            actor_user_id=log.actor_user_id,
+            actor_name=name,
+            ip=log.ip,
+            details=log.details,
+        )
+        for log, name in rows
+    ]

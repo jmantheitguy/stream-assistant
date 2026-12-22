@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
+import { ArrowRight, MessagesSquare } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { Badge, Card, Notice, PageHeader, Stat } from '../components/ui'
-import { api, num, usd, type UsageSummary } from '../lib/api'
+import { useLayout } from '../components/Layout'
+import { Badge, Card, CardLink, Dot, EmptyState, Notice, PageHeader, Stat, cn } from '../components/ui'
+import { api, friendlyError, isSetupError, fullTime, num, timeAgo, usd, usdExact, type UsageSummary } from '../lib/api'
 import { useTenantPath } from '../lib/auth'
 
 interface TwitchStatus {
@@ -21,14 +23,35 @@ interface RecentRequest {
   error: string | null
 }
 
-function ConnectionBadge({ c }: { c: TwitchStatus['bot'] }) {
-  if (!c.connected) return <Badge>Not connected</Badge>
-  if (c.needs_reconnect) return <Badge tone="warn">Reconnect needed</Badge>
-  return <Badge tone="good">{c.login}</Badge>
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex h-10 items-center justify-between gap-3">
+      <dt className="text-[13px] text-muted">{label}</dt>
+      <dd className="flex items-center gap-2 text-[13px]">{children}</dd>
+    </div>
+  )
+}
+
+function Status({ tone, children }: { tone: 'good' | 'warn' | 'neutral'; children: ReactNode }) {
+  return (
+    <span className={cn('flex items-center gap-2', tone === 'neutral' ? 'text-muted' : tone === 'warn' ? 'text-amber-300' : 'text-text')}>
+      <Dot tone={tone} />
+      {children}
+    </span>
+  )
+}
+
+function TwitchRow({ label, c }: { label: string; c?: TwitchStatus['bot'] }) {
+  return (
+    <Row label={label}>
+      {!c ? '–' : !c.connected ? <Status tone="neutral">Not connected</Status> : c.needs_reconnect ? <Status tone="warn">Reconnect needed</Status> : <Status tone="good">{c.login}</Status>}
+    </Row>
+  )
 }
 
 export default function Overview() {
   const path = useTenantPath()
+  const { hasKey } = useLayout()
   const [usage, setUsage] = useState<UsageSummary | null>(null)
   const [twitch, setTwitch] = useState<TwitchStatus | null>(null)
   const [recent, setRecent] = useState<RecentRequest[]>([])
@@ -36,69 +59,66 @@ export default function Overview() {
   useEffect(() => {
     api<UsageSummary>('GET', path('/usage/summary')).then(setUsage)
     api<TwitchStatus>('GET', path('/twitch')).then(setTwitch)
-    api<RecentRequest[]>('GET', path('/usage/requests?limit=8')).then(setRecent)
+    api<RecentRequest[]>('GET', path('/usage/requests?limit=6')).then(setRecent)
   }, [path])
 
   if (!usage) return null
   const pct = Number(usage.monthly_cap_usd) ? (Number(usage.month.cost_usd) / Number(usage.monthly_cap_usd)) * 100 : 0
   return (
     <>
-      <PageHeader title="Overview" description="All figures come from token counts the AI provider reported. Nothing here is sample data." />
+      <PageHeader title="Overview" description="How your co-host is doing today. Every number comes from what the AI provider reported." />
       {usage.alerts_this_month.length > 0 && (
         <div className="mb-4">
-          <Notice tone="warn">You have used {Math.max(...usage.alerts_this_month)}% or more of this month’s AI budget.</Notice>
+          <Notice tone="warn">You’ve used {Math.max(...usage.alerts_this_month)}% or more of this month’s AI budget.</Notice>
         </div>
       )}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="AI requests today" value={num(usage.today.requests)} sub={`${num(usage.today.failed)} failed`} />
-        <Stat label="Avg latency today" value={usage.today.avg_latency_ms != null ? `${num(usage.today.avg_latency_ms)} ms` : '–'} />
-        <Stat label="Cost today" value={usd(usage.today.cost_usd)} sub={usage.daily_cap_usd ? `of ${usd(usage.daily_cap_usd, 2)} daily cap` : 'No daily cap'} />
-        <Stat label="Remaining this month" value={usd(usage.remaining_month_usd, 2)} sub={`${usd(usage.month.cost_usd)} of ${usd(usage.monthly_cap_usd, 2)} used`} />
+        <Stat label="AI requests today" value={num(usage.today.requests)} sub={usage.today.failed ? <span className="flex items-center gap-1.5"><Dot tone={hasKey === false ? 'warn' : 'bad'} />{num(usage.today.failed)} not answered</span> : 'No failures'} />
+        <Stat label="Average response time" value={usage.today.avg_latency_ms != null ? `${(usage.today.avg_latency_ms / 1000).toFixed(1)} s` : '–'} sub={usage.today.avg_latency_ms != null ? 'Successful replies today' : 'No replies yet today'} />
+        <Stat label="Spent today" value={usd(usage.today.cost_usd)} sub={usage.daily_cap_usd ? `Daily limit ${usd(usage.daily_cap_usd)}` : 'No daily limit'} />
+        <Stat label="Left this month" value={usd(usage.remaining_month_usd)} sub={`${Math.round(pct)}% of ${usd(usage.monthly_cap_usd)} used`}>
+          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label="Monthly budget used">
+            <div className={cn('h-full rounded-full', pct >= 90 ? 'bg-red-400' : pct >= 75 ? 'bg-amber-400' : 'bg-accent')} style={{ width: `${Math.max(Math.min(pct, 100), pct > 0 ? 2 : 0)}%` }} />
+          </div>
+        </Stat>
       </div>
-      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-panel-2" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label="Monthly budget used">
-        <div className={pct >= 90 ? 'h-full bg-red-500' : pct >= 75 ? 'h-full bg-amber-500' : 'h-full bg-accent'} style={{ width: `${Math.min(pct, 100)}%` }} />
-      </div>
-      <div className="mt-6 grid gap-6 lg:grid-cols-3">
-        <Card title="Connections" className="lg:col-span-1">
-          <dl className="space-y-3 text-sm">
-            <div className="flex items-center justify-between">
-              <dt className="text-muted">Assistant</dt>
-              <dd><Badge tone="good">Running</Badge></dd>
-            </div>
-            <div className="flex items-center justify-between">
-              <dt className="text-muted">Twitch broadcaster</dt>
-              <dd>{twitch ? <ConnectionBadge c={twitch.broadcaster} /> : '–'}</dd>
-            </div>
-            <div className="flex items-center justify-between">
-              <dt className="text-muted">Twitch chatbot</dt>
-              <dd>{twitch ? <ConnectionBadge c={twitch.bot} /> : '–'}</dd>
-            </div>
-            <div className="flex items-center justify-between">
-              <dt className="text-muted">Desktop companion</dt>
-              <dd><Badge>Phase 4</Badge></dd>
-            </div>
-            <div className="flex items-center justify-between">
-              <dt className="text-muted">OBS</dt>
-              <dd><Badge>Phase 6</Badge></dd>
-            </div>
+      <div className="mt-6 grid gap-6 lg:grid-cols-5">
+        <Card title="Connections" className="lg:col-span-2" actions={<CardLink to="/twitch">Manage</CardLink>}>
+          <dl className="divide-y divide-line">
+            <Row label="AI assistant">{hasKey === false ? <Status tone="warn">Needs an API key</Status> : <Status tone="good">Ready</Status>}</Row>
+            <TwitchRow label="Twitch broadcaster" c={twitch?.broadcaster} />
+            <TwitchRow label="Twitch chatbot" c={twitch?.bot} />
+            <Row label="Voice and OBS"><span className="text-faint">Coming soon</span></Row>
           </dl>
-          <Link to="/twitch" className="mt-4 inline-block text-sm text-violet-300 hover:underline">Manage Twitch accounts</Link>
         </Card>
-        <Card title="Recent AI requests" className="lg:col-span-2" actions={<Link to="/usage" className="text-sm text-violet-300 hover:underline">All usage</Link>}>
+        <Card title="Recent AI requests" className="lg:col-span-3" actions={recent.length > 0 && <CardLink to="/usage">View all</CardLink>}>
           {!recent.length ? (
-            <p className="text-sm text-muted">No AI requests yet. Try the <Link to="/playground" className="text-violet-300 hover:underline">chat playground</Link>.</p>
+            <EmptyState
+              icon={MessagesSquare}
+              title="No AI requests yet"
+              action={<Link to="/playground" className="inline-flex items-center gap-1.5 text-[13px] font-medium text-violet-300 hover:text-violet-200">Try the chat playground <ArrowRight size={14} /></Link>}
+            >
+              Send a test message in the playground to see replies, timing, and cost here.
+            </EmptyState>
           ) : (
-            <ul className="divide-y divide-line text-sm">
+            <ul className="divide-y divide-line">
               {recent.map((r) => (
-                <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
-                  <span className="w-36 text-muted tabular-nums">{new Date(r.created_at).toLocaleString()}</span>
-                  <Badge tone={r.status === 'succeeded' ? 'good' : r.status === 'failed' ? 'bad' : 'warn'}>{r.status}</Badge>
-                  {r.is_simulated && <Badge tone="accent">playground</Badge>}
-                  <span className="text-muted">{r.model}</span>
-                  <span className="ml-auto tabular-nums">{r.latency_ms != null ? `${num(r.latency_ms)} ms · ` : ''}{usd(r.cost_usd, 6)}</span>
-                  {r.error && <span className="w-full truncate text-xs text-red-400">{r.error}</span>}
+                <li key={r.id} className="flex min-h-12 items-center gap-3 py-2.5">
+                  <Dot tone={r.status === 'succeeded' ? 'good' : isSetupError(r.error) ? 'warn' : r.status === 'failed' ? 'bad' : 'warn'} />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-2 text-[13px]">
+                      <span className="font-medium">{r.status === 'succeeded' ? 'Reply sent' : isSetupError(r.error) ? 'Not sent' : r.status === 'failed' ? 'Failed' : 'In progress'}</span>
+                      {r.is_simulated && <Badge>Playground</Badge>}
+                    </p>
+                    <p className="truncate text-xs text-muted">{r.error ? friendlyError(r.error) : r.model}</p>
+                  </div>
+                  <p className="text-right text-xs whitespace-nowrap text-muted tabular-nums">
+                    {r.status === 'succeeded' && <span className="mr-3">{r.latency_ms != null && `${(r.latency_ms / 1000).toFixed(1)} s · `}{usdExact(r.cost_usd)}</span>}
+                    <span title={fullTime(r.created_at)}>{timeAgo(r.created_at)}</span>
+                  </p>
                 </li>
               ))}
+              <li className="pt-3 text-xs text-faint">New requests appear here as your co-host replies.</li>
             </ul>
           )}
         </Card>

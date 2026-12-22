@@ -1,7 +1,9 @@
-import { FlaskConical, Send, Trash2 } from 'lucide-react'
+import { AlertCircle, Bot, FlaskConical, KeyRound, MessagesSquare, Send, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { Badge, Button, Card, Notice, PageHeader } from '../components/ui'
-import { api, num, usd, type RequestStats } from '../lib/api'
+import { Link } from 'react-router'
+import { useLayout } from '../components/Layout'
+import { Badge, Button, Card, EmptyState, Notice, PageHeader } from '../components/ui'
+import { api, friendlyError, isSetupError, num, usdExact, type RequestStats } from '../lib/api'
 import { useTenantPath } from '../lib/auth'
 
 interface Message {
@@ -22,54 +24,69 @@ interface Reply {
 }
 
 function Stats({ r }: { r: RequestStats }) {
+  const parts = [
+    r.latency_ms != null ? `${(r.latency_ms / 1000).toFixed(1)} s` : null,
+    `${num(r.input_tokens)} in${r.cached_input_tokens ? ` (${num(r.cached_input_tokens)} cached)` : ''}`,
+    `${num(r.output_tokens)} out`,
+    usdExact(r.cost_usd),
+    r.attempts > 1 ? `${r.attempts} attempts` : null,
+  ].filter(Boolean)
+  return <p className="mt-1 text-xs text-faint tabular-nums">{parts.join(' · ')}</p>
+}
+
+function AssistantRow({ name, children }: { name: string; children: React.ReactNode }) {
   return (
-    <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted tabular-nums">
-      <span>{r.model}</span>
-      <span>in {num(r.input_tokens)}{r.cached_input_tokens ? ` (${num(r.cached_input_tokens)} cached)` : ''}</span>
-      <span>out {num(r.output_tokens)}{r.reasoning_tokens ? ` (${num(r.reasoning_tokens)} reasoning)` : ''}</span>
-      <span>{r.latency_ms != null ? `${num(r.latency_ms)} ms` : ''}</span>
-      <span>{usd(r.cost_usd, 6)}</span>
-      {r.attempts > 1 && <span>{r.attempts} attempts</span>}
+    <div className="flex gap-3 rounded-lg bg-violet-500/[0.06] px-3 py-2.5">
+      <div className="grid size-7 shrink-0 place-items-center rounded-full bg-violet-500/20 text-violet-300">
+        <Bot size={15} />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-semibold text-violet-300">{name}</p>
+        <div className="mt-0.5">{children}</div>
+      </div>
     </div>
   )
 }
 
 export default function Playground() {
   const path = useTenantPath()
+  const { hasKey } = useLayout()
   const [messages, setMessages] = useState<Message[]>([])
   const [author, setAuthor] = useState('viewer123')
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
-  const [notice, setNotice] = useState<{ tone: 'error' | 'warn'; text: string } | null>(null)
+  const [pending, setPending] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [assistantName, setAssistantName] = useState('Assistant')
   const bottom = useRef<HTMLDivElement>(null)
 
   const load = useCallback(() => api<Message[]>('GET', path('/playground/messages')).then(setMessages), [path])
   useEffect(() => {
     load()
-  }, [load])
+    api<{ assistant_name: string }>('GET', path('/personality')).then((p) => setAssistantName(p.assistant_name))
+  }, [load, path])
   // Braces matter: scrollIntoView can return a Promise, which React would treat as a cleanup.
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' })
-  }, [messages])
+  }, [messages, pending])
 
   async function send(e: FormEvent) {
     e.preventDefault()
     if (!text.trim()) return
     setSending(true)
+    setPending(text)
     setNotice(null)
     try {
       const res = await api<Reply>('POST', path('/playground/messages'), { author, text })
-      if (res.error) setNotice({ tone: 'error', text: res.error })
-      else if (res.withheld_reason) setNotice({ tone: 'warn', text: `Reply withheld: ${res.withheld_reason}` })
-      if (res.new_budget_alerts.length) {
-        setNotice({ tone: 'warn', text: `You've now used ${Math.max(...res.new_budget_alerts)}% of this month's AI budget.` })
-      }
+      if (res.withheld_reason) setNotice(`Reply withheld: ${res.withheld_reason}`)
+      if (res.new_budget_alerts.length) setNotice(`You've now used ${Math.max(...res.new_budget_alerts)}% of this month's AI budget.`)
       setText('')
       await load()
     } catch (err) {
-      setNotice({ tone: 'error', text: (err as Error).message })
+      setNotice((err as Error).message)
     } finally {
       setSending(false)
+      setPending(null)
     }
   }
 
@@ -83,7 +100,7 @@ export default function Playground() {
     <>
       <PageHeader
         title="Chat playground"
-        description="Type as a viewer and see how your assistant replies. Replies use the real AI model, so they cost real money and count toward your budget."
+        description="Chat as a viewer to see how your co-host answers. Replies use the real AI model and count toward your budget."
         actions={
           <Button variant="secondary" onClick={clear} disabled={!messages.length}>
             <Trash2 size={14} /> Clear chat
@@ -91,53 +108,104 @@ export default function Playground() {
         }
       />
       <Card
-        title={
-          <span className="flex items-center gap-2">
-            Simulated Twitch chat <Badge tone="accent"><FlaskConical size={12} /> Simulated messages, real AI calls</Badge>
-          </span>
+        title="Simulated chat"
+        actions={
+          <Badge>
+            <FlaskConical size={12} /> Test messages · real AI
+          </Badge>
         }
+        bodyClassName="flex flex-col px-0 pb-0"
       >
-        <div className="h-[28rem] space-y-3 overflow-y-auto rounded-lg border border-line bg-bg p-4" aria-live="polite">
-          {!messages.length && <p className="pt-40 text-center text-sm text-muted">No messages yet. Say hi as a viewer.</p>}
-          {messages.map((m) => (
-            <div key={m.id} className={m.from_assistant ? 'rounded-md border-l-2 border-accent bg-panel-2/60 px-3 py-2' : 'px-3'}>
-              <p className="text-sm">
-                <span className={m.from_assistant ? 'font-semibold text-violet-300' : 'font-semibold text-sky-300'}>{m.author}</span>
-                <span className="text-muted">: </span>
-                {m.text}
-              </p>
-              {m.from_assistant && m.request && <Stats r={m.request} />}
-              {!m.from_assistant && m.request && m.request.status === 'failed' && (
-                <p className="mt-1 text-[11px] text-red-400">No reply: {m.request.error}</p>
-              )}
-            </div>
-          ))}
+        <div className="h-[calc(100vh-23rem)] min-h-64 space-y-1 overflow-y-auto border-y border-line px-5 py-4" aria-live="polite">
+          {!messages.length && !pending && (
+            <EmptyState icon={MessagesSquare} title="Start a conversation">
+              Type a message below as if you were a viewer. Try a question, a joke, or an attempt to break the rules.
+            </EmptyState>
+          )}
+          {messages.map((m, i) => {
+            if (m.from_assistant)
+              return (
+                <AssistantRow key={m.id} name={m.author}>
+                  <p className="text-sm">{m.text}</p>
+                  {m.request && <Stats r={m.request} />}
+                </AssistantRow>
+              )
+            const answered = messages[i + 1]?.from_assistant
+            const error = m.request?.error ?? (hasKey === false ? 'No API key is configured for openai' : null)
+            const setup = isSetupError(error)
+            // Only the latest unanswered message gets the full explanation; earlier ones stay quiet.
+            const isLatestUnanswered = !messages.slice(i + 1).some((n) => !n.from_assistant)
+            return (
+              <div key={m.id}>
+                <div className="px-3 py-2">
+                  <p className="text-sm">
+                    <span className="mr-2 font-semibold text-sky-300">{m.author}</span>
+                    {m.text}
+                  </p>
+                  {!answered && !isLatestUnanswered && <p className="mt-0.5 text-xs text-faint">Not answered</p>}
+                </div>
+                {!answered && isLatestUnanswered && (
+                  <AssistantRow name={assistantName}>
+                    <p className={`inline-flex items-center gap-1.5 text-[13px] ${setup ? 'text-amber-300' : 'text-red-300'}`} title={error ?? undefined}>
+                      {setup ? <KeyRound size={14} /> : <AlertCircle size={14} />}
+                      {friendlyError(error)}
+                      {setup && (
+                        <Link to="/ai#api-key" className="ml-1 font-medium underline underline-offset-2">
+                          Add a key
+                        </Link>
+                      )}
+                    </p>
+                  </AssistantRow>
+                )}
+              </div>
+            )
+          })}
+          {pending && (
+            <>
+              <div className="px-3 py-2">
+                <p className="text-sm">
+                  <span className="mr-2 font-semibold text-sky-300">{author}</span>
+                  {pending}
+                </p>
+              </div>
+              <AssistantRow name={assistantName}>
+                <p className="flex h-5 items-center gap-1 text-violet-300" aria-label="Assistant is typing">
+                  {[0, 1, 2].map((i) => (
+                    <span key={i} className="size-1.5 rounded-full bg-current" style={{ animation: `blink 1.2s ${i * 0.2}s infinite` }} />
+                  ))}
+                </p>
+              </AssistantRow>
+            </>
+          )}
           <div ref={bottom} />
         </div>
         {notice && (
-          <div className="mt-3">
-            <Notice tone={notice.tone}>{notice.text}</Notice>
+          <div className="px-5 pt-4">
+            <Notice tone="warn">{notice}</Notice>
           </div>
         )}
-        <form onSubmit={send} className="mt-4 flex flex-col gap-2 sm:flex-row">
-          <input
-            aria-label="Viewer name"
-            value={author}
-            onChange={(e) => setAuthor(e.target.value.replace(/[^A-Za-z0-9_]/g, ''))}
-            maxLength={25}
-            required
-            className="h-9 rounded-md border border-line bg-bg px-3 text-sm sm:w-40"
-          />
+        <form onSubmit={send} className="flex flex-col gap-2 p-4 sm:flex-row">
+          <div className="flex h-10 items-center rounded-lg border border-line-strong bg-bg pl-3 text-sm focus-within:border-accent sm:w-44">
+            <span className="text-faint">as</span>
+            <input
+              aria-label="Viewer name"
+              value={author}
+              onChange={(e) => setAuthor(e.target.value.replace(/[^A-Za-z0-9_]/g, ''))}
+              maxLength={25}
+              required
+              className="h-full min-w-0 flex-1 bg-transparent px-2 font-medium text-sky-300 focus:outline-none"
+            />
+          </div>
           <input
             aria-label="Message"
             value={text}
             onChange={(e) => setText(e.target.value)}
             maxLength={500}
-            placeholder="Type a chat message…"
-            className="h-9 flex-1 rounded-md border border-line bg-bg px-3 text-sm"
+            placeholder="Send a message as a viewer…"
+            className="h-10 flex-1 rounded-lg border border-line-strong bg-bg px-3 text-sm placeholder:text-faint focus:border-accent focus:outline-none"
           />
-          <Button type="submit" disabled={sending || !text.trim()}>
-            <Send size={14} /> {sending ? 'Waiting…' : 'Send'}
+          <Button type="submit" className="h-10" disabled={sending || !text.trim()}>
+            <Send size={14} /> Send
           </Button>
         </form>
       </Card>

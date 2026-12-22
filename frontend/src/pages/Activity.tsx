@@ -1,12 +1,14 @@
+import { History } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Card, PageHeader } from '../components/ui'
-import { api } from '../lib/api'
+import { Card, EmptyState, PageHeader } from '../components/ui'
+import { api, fullTime, timeAgo } from '../lib/api'
 import { useTenantPath } from '../lib/auth'
 
 interface AuditEntry {
   id: number
   created_at: string
   action: string
+  actor_name: string | null
   ip: string | null
   details: Record<string, unknown>
 }
@@ -16,41 +18,72 @@ const labels: Record<string, string> = {
   'personality.updated': 'Personality changed',
   'ai_settings.updated': 'Model settings changed',
   'budget.updated': 'Budget changed',
-  'credential.stored': 'API key stored',
+  'credential.stored': 'API key saved',
   'credential.deleted': 'API key removed',
   'playground.cleared': 'Playground cleared',
   'twitch.connected': 'Twitch account connected',
   'twitch.disconnected': 'Twitch account disconnected',
 }
 
+/** A one-line, human summary of the details that matter for each event. */
+function summary(e: AuditEntry): string | null {
+  const d = e.details
+  if (e.action.startsWith('twitch.')) return [d.kind === 'bot' ? 'Chatbot' : 'Channel', d.login].filter(Boolean).join(' · ')
+  if (e.action.startsWith('credential.')) return String(d.provider ?? '')
+  if (e.action === 'ai_settings.updated') return `${d.provider} · ${d.model}`
+  if (e.action === 'budget.updated') {
+    const a = d.after as Record<string, unknown> | undefined
+    return a ? `Monthly limit $${Number(a.monthly_cap_usd).toFixed(2)}` : null
+  }
+  return null
+}
+
+const place = (ip: string | null) => (!ip ? '–' : ip === '127.0.0.1' || ip === '::1' ? 'This computer' : ip)
+
 export default function Activity() {
   const path = useTenantPath()
-  const [rows, setRows] = useState<AuditEntry[]>([])
+  const [rows, setRows] = useState<AuditEntry[] | null>(null)
   useEffect(() => {
     api<AuditEntry[]>('GET', path('/audit-logs')).then(setRows)
   }, [path])
 
+  if (!rows) return null
   return (
     <>
-      <PageHeader title="Activity log" description="Every configuration change, with who made it and from where." />
-      <Card>
+      <PageHeader title="Activity log" description="Every settings change and sign-in to your channel, with who made it and when." />
+      <Card bodyClassName="px-0 pb-1 pt-0">
         {!rows.length ? (
-          <p className="text-sm text-muted">Nothing yet.</p>
+          <EmptyState icon={History} title="No activity yet">Changes to your personality, budget, keys, and Twitch accounts will appear here.</EmptyState>
         ) : (
-          <ul className="divide-y divide-line text-sm">
-            {rows.map((r) => (
-              <li key={r.id} className="py-3">
-                <div className="flex flex-wrap items-baseline gap-x-3">
-                  <span className="font-medium">{labels[r.action] ?? r.action}</span>
-                  <span className="text-xs text-muted tabular-nums">{new Date(r.created_at).toLocaleString()}</span>
-                  {r.ip && <span className="text-xs text-muted">{r.ip}</span>}
-                </div>
-                {Object.keys(r.details).length > 0 && (
-                  <pre className="mt-1 overflow-x-auto text-xs whitespace-pre-wrap text-muted">{JSON.stringify(r.details)}</pre>
-                )}
-              </li>
-            ))}
-          </ul>
+          <table className="w-full text-left text-[13px]">
+            <thead className="text-xs text-muted">
+              <tr className="border-b border-line">
+                <th className="px-5 py-3 font-medium">Event</th>
+                <th className="px-3 py-3 font-medium">By</th>
+                <th className="px-3 py-3 font-medium">From</th>
+                <th className="px-5 py-3 text-right font-medium">When</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {rows.map((r) => {
+                const extra = summary(r)
+                return (
+                  <tr key={r.id} className="h-14 hover:bg-panel-2/40">
+                    <td className="px-5">
+                      <p className="font-medium">{labels[r.action] ?? r.action}</p>
+                      {extra && <p className="text-xs text-muted">{extra}</p>}
+                    </td>
+                    <td className="px-3 text-muted">{r.actor_name ?? 'System'}</td>
+                    <td className="px-3 text-muted tabular-nums">{place(r.ip)}</td>
+                    <td className="px-5 text-right whitespace-nowrap text-muted tabular-nums" title={fullTime(r.created_at)}>{timeAgo(r.created_at)}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
+        {rows.length > 0 && rows.length < 5 && (
+          <p className="border-t border-line px-5 py-3 text-xs text-faint">Settings changes, key updates, and Twitch sign-ins will appear here.</p>
         )}
       </Card>
     </>

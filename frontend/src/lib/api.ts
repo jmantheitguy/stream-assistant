@@ -41,8 +41,32 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   return data as T
 }
 
-export const usd = (value: string | number | null | undefined, digits = 4) =>
-  value == null ? '–' : `$${Number(value).toFixed(digits)}`
+/** Summary amounts: cents, with tiny non-zero amounts shown as "<$0.01". */
+export function usd(value: string | number | null | undefined): string {
+  if (value == null) return '–'
+  const v = Number(value)
+  if (v === 0) return '$0.00'
+  if (v > 0 && v < 0.01) return '<$0.01'
+  return `$${v.toFixed(2)}`
+}
+
+/** Exact per-request cost, up to six decimals without trailing zeros. */
+export function usdExact(value: string | number | null | undefined): string {
+  if (value == null) return '–'
+  const v = Number(value)
+  return v === 0 ? '$0' : `$${v.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')}`
+}
+
+export function timeAgo(iso: string): string {
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000)
+  if (s < 45) return 'just now'
+  if (s < 3600) return `${Math.round(s / 60)} min ago`
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`
+  if (s < 7 * 86400) return `${Math.round(s / 86400)} d ago`
+  return new Date(iso).toLocaleDateString()
+}
+
+export const fullTime = (iso: string) => new Date(iso).toLocaleString()
 
 export const num = (value: number | null | undefined) => (value == null ? '–' : value.toLocaleString())
 
@@ -105,4 +129,22 @@ export interface UsageSummary {
     errors: number
   }[]
   by_type: { interaction_type: string; requests: number; cost_usd: string }[]
+}
+
+const PROVIDER_NAMES: Record<string, string> = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', groq: 'Groq', xai: 'xAI', openrouter: 'OpenRouter', ollama: 'Ollama' }
+
+/** True when the error only means setup isn't finished, not that something broke. */
+export const isSetupError = (raw: string | null | undefined) => !!raw && /No (API key|enabled provider)/i.test(raw)
+
+/** Plain-language version of a backend error, for people who aren't engineers. */
+export function friendlyError(raw: string | null | undefined): string {
+  if (!raw) return 'No reply was sent.'
+  if (/No (API key|enabled provider)/i.test(raw)) {
+    const id = raw.match(/for (\w+)|tried (\w+)/)
+    const name = PROVIDER_NAMES[(id?.[1] ?? id?.[2] ?? 'openai').toLowerCase()] ?? 'OpenAI'
+    return `Add your ${name} key to get replies.`
+  }
+  if (/budget|limit/i.test(raw)) return raw
+  if (/timed out|reach/i.test(raw)) return 'The AI service didn’t respond in time. Try again.'
+  return raw
 }
