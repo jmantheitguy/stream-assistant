@@ -1,13 +1,13 @@
 # Architecture
 
-Stream Assistant is one FastAPI service that also serves the compiled React dashboard, backed by one PostgreSQL database, deployed on Railway. A Windows desktop companion (Phase 4) connects outbound to it over WSS. This document records the plan, the decisions behind it, and the contracts other components build on.
+Stream Assistant is one Bun + Hono service that also serves the compiled React dashboard, backed by one PostgreSQL database, deployed on Railway. A Windows desktop companion (Phase 4) connects outbound to it over WSS. This document records the plan, the decisions behind it, and the contracts other components build on.
 
 ## System overview
 
 ```
  Browser (dashboard) ──HTTPS──┐
                               │
- Desktop companion ──WSS──────┤   FastAPI app (Railway)  ──private network──  PostgreSQL
+ Desktop companion ──WSS──────┤   Bun app (Railway)      ──private network──  PostgreSQL
  (Phase 4, outbound only)     │     ├─ REST API + static dashboard
                               │     ├─ AI core (providers, budget, prompts)
  Twitch EventSub ──WSS────────┘     └─ Twitch OAuth, EventSub client (Phase 3)
@@ -21,12 +21,13 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 | Decision | Choice | Why |
 | --- | --- | --- |
 | Services | One app service plus Postgres | Meets the MVP's load with the lowest cost and fewest moving parts. Redis or workers only when measurements justify them. |
-| Python tooling | uv, Python 3.13 | Locked, reproducible installs; 3.13 is the newest version every dependency supports. |
-| Sessions | Server-side sessions in Postgres, HttpOnly SameSite=Lax cookie plus CSRF header | Revocable on logout, nothing secret reachable from JavaScript. |
-| Passwords | Argon2id (argon2-cffi defaults) | Current OWASP recommendation. |
-| Secret storage | Fernet (AES-128-CBC + HMAC) with `ENCRYPTION_KEY` | Provider keys and Twitch tokens are encrypted at rest; the key lives only in Railway variables. |
-| AI providers | Small `AIProvider` protocol; OpenAI via its SDK, others via httpx | Adding a provider touches only `app/ai/`. Only `ENABLED_AI_PROVIDERS` can be called, and base URLs come from server config only. |
-| Model prices | `model_prices` table with `effective_from`, seeded by migration | No price or model ID is hardcoded in application logic; a price change is a new row. |
+| Server stack | Bun, Hono, Drizzle ORM, postgres.js, TypeScript | One language with the dashboard; Bun starts fast and idles at about 50 MB, which keeps a small Railway container cheap. Drizzle generates plain SQL migrations. |
+| Authentication | [Better Auth](https://www.better-auth.com) with email and password; public sign-up disabled | Maintained library for users, password hashing, and sessions, with room for Sign in with Twitch later. Custom `/api/auth/setup`, `/login`, and `/logout` wrap it to add the setup token, rate limits, audit entries, and the dashboard's response shape; Better Auth's own sign-in, sign-up, and sign-out endpoints are disabled. |
+| Sessions | Better Auth sessions in Postgres, signed HttpOnly SameSite=Lax cookie plus CSRF header | Revocable on logout, nothing secret reachable from JavaScript. The CSRF token is an HMAC of the session token, so nothing extra is stored. |
+| Passwords | scrypt (Better Auth default) | Memory-hard and OWASP-listed. |
+| Secret storage | AES-256-GCM with `ENCRYPTION_KEY` | Provider keys and Twitch tokens are encrypted at rest; the key lives only in Railway variables. |
+| AI providers | Small `AIProvider` protocol; OpenAI via its SDK, others via fetch | Adding a provider touches only `server/src/ai/`. Only `ENABLED_AI_PROVIDERS` can be called, and base URLs come from server config only. |
+| Model prices | `model_prices` table with `effective_from`, seeded by migration | No price or model ID is hardcoded in application logic; a price change is a new row. Money is computed as integer micro-dollars, so sums are exact. |
 | Budget | Reserve worst case before a call, settle to actual after, under a row lock | Concurrent requests, including on several instances, cannot overspend. |
 | Prompt layout | Stable developer prompt first, chat as JSON in a user message | Lets providers cache the prefix, and keeps viewer text out of the instruction channel. |
 | Desktop framework | Tauri 2 (Rust core, system WebView), evaluated in Phase 4 | Far smaller memory and disk footprint than Electron; whisper.cpp and OBS WebSocket bind naturally from Rust. |
@@ -35,15 +36,15 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 ## Repository layout
 
 ```
-backend/            FastAPI app, Alembic migrations, tests (uv project)
-  app/ai/           provider protocol, adapters, pricing, budget, prompts, conversation
-  app/api/          HTTP routes: auth, settings, playground, usage, twitch
-  app/twitch/       Twitch OAuth and token lifecycle
-  alembic/          migrations (run automatically on deploy)
-frontend/           React + TypeScript + Vite + Tailwind dashboard, builds into backend/app/static
+server/             Bun + Hono app, Better Auth, Drizzle schema, tests
+  src/ai/           provider protocol, adapters, pricing, budget, prompts, conversation
+  src/routes/       HTTP routes: auth, settings, playground, usage, twitch
+  src/twitch/       Twitch OAuth and token lifecycle
+  drizzle/          SQL migrations (run automatically on deploy)
+frontend/           React + TypeScript + Vite + Tailwind dashboard, builds into server/static
 companion/          Windows desktop companion (Phase 4)
 docs/               architecture, status, operations
-Dockerfile          single image: dashboard build + backend
+Dockerfile          single image: dashboard build + server
 railway.toml        build, health check, restart policy
 ```
 
@@ -54,8 +55,8 @@ Every streamer-owned table has `tenant_id`, and every query filters on it. Acces
 | Table | Purpose |
 | --- | --- |
 | `tenants` | A streamer's channel workspace. |
-| `users`, `memberships` | Dashboard accounts and their role per tenant (`streamer`, `moderator`); `is_platform_admin` on the user. |
-| `sessions` | Login sessions; only a SHA-256 hash of the cookie token is stored. |
+| `user`, `account`, `session`, `verification` | Better Auth's tables: dashboard accounts (`is_platform_admin` added), password hashes, and login sessions. |
+| `memberships` | Each user's role per tenant (`streamer`, `moderator`). |
 | `personalities` | Name, persona, lore, style, humor, length, language, phrases, boundaries, knowledge, pronunciations. |
 | `ai_settings` | Provider, model, fallback, max output and input tokens, reasoning effort, timeout, retries, context size. |
 | `budget_settings` | Monthly and daily caps, hourly request limit, chat cutoff percentage. |
@@ -78,7 +79,7 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 | --- | --- | --- |
 | `GET /health/live`, `GET /health/ready` | public | Liveness, and readiness including the database. |
 | `GET /auth/setup-status`, `POST /auth/setup` | public, setup token | Create the first admin and channel, once. |
-| `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | public / signed in | Sessions; `me` returns the CSRF token and memberships. |
+| `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | public / signed in | Sessions; `me` returns the CSRF token and memberships. Other `/auth/*` paths are Better Auth's, such as `get-session`. |
 | `GET|PUT /tenants/{id}/personality` | moderator reads, streamer writes | Personality. |
 | `GET|PUT /tenants/{id}/ai-settings`, `POST .../ai-settings/test` | streamer | Model settings; test checks key and model access. |
 | `GET|PUT /tenants/{id}/budget` | moderator reads, streamer writes | Spending limits; changes are audited with before and after values. |
@@ -143,6 +144,7 @@ Untrusted inputs are chat, transcriptions, external API responses, and AI-genera
 - [x] Phase 1: repository, backend and frontend scaffolding, Docker, Postgres, migrations, authentication, Railway config
 - [x] Phase 2: OpenAI provider, provider abstraction, personality, conversation, token and cost tracking, budget enforcement, AI test page
 - [x] Twitch account connections (broadcaster and bot), pulled forward from Phase 3
+- [x] Backend rewritten in Bun + Hono with Better Auth, keeping the same API
 - [ ] Deploy to Railway (needs approval for the recurring cost)
 - [ ] Phase 3: EventSub chat, chat replies, cooldowns and engagement policy, stream context
 - [ ] Phase 4: Tauri companion, pairing, WSS protocol, tray, health reporting

@@ -1,0 +1,300 @@
+// Database schema. Every streamer-owned row carries tenantId; queries must filter on it.
+// The first four tables belong to Better Auth (https://www.better-auth.com/docs/concepts/database).
+
+import { sql } from 'drizzle-orm'
+import {
+  bigserial,
+  boolean,
+  customType,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uuid,
+  varchar,
+} from 'drizzle-orm/pg-core'
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' })
+const ts = (name: string) => timestamp(name, { withTimezone: true })
+const created = () => ts('created_at').notNull().defaultNow()
+const usd = (name: string) => numeric(name, { precision: 12, scale: 6 })
+
+// ---- Better Auth core tables ----
+
+export const user = pgTable('user', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  email: text('email').notNull().unique(),
+  emailVerified: boolean('email_verified').notNull().default(false),
+  image: text('image'),
+  isPlatformAdmin: boolean('is_platform_admin').notNull().default(false),
+  createdAt: ts('created_at').notNull().defaultNow(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+})
+
+export const session = pgTable(
+  'session',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    token: text('token').notNull().unique(),
+    expiresAt: ts('expires_at').notNull(),
+    ipAddress: text('ip_address'),
+    userAgent: text('user_agent'),
+    createdAt: ts('created_at').notNull().defaultNow(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [index('session_user_id_idx').on(t.userId)],
+)
+
+export const account = pgTable(
+  'account',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    accountId: text('account_id').notNull(),
+    providerId: text('provider_id').notNull(),
+    accessToken: text('access_token'),
+    refreshToken: text('refresh_token'),
+    accessTokenExpiresAt: ts('access_token_expires_at'),
+    refreshTokenExpiresAt: ts('refresh_token_expires_at'),
+    scope: text('scope'),
+    idToken: text('id_token'),
+    password: text('password'),
+    createdAt: ts('created_at').notNull().defaultNow(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [index('account_user_id_idx').on(t.userId)],
+)
+
+export const verification = pgTable('verification', {
+  id: text('id').primaryKey(),
+  identifier: text('identifier').notNull(),
+  value: text('value').notNull(),
+  expiresAt: ts('expires_at').notNull(),
+  createdAt: ts('created_at').notNull().defaultNow(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+})
+
+// ---- Application tables ----
+
+export const roleEnum = pgEnum('role', ['streamer', 'moderator'])
+export const responseLengthEnum = pgEnum('response_length', ['short', 'medium', 'long'])
+export const messageSourceEnum = pgEnum('message_source', ['simulated_chat', 'twitch_chat', 'voice', 'assistant'])
+export const requestStatusEnum = pgEnum('request_status', ['reserved', 'succeeded', 'failed'])
+export const twitchKindEnum = pgEnum('twitch_account_kind', ['broadcaster', 'bot'])
+
+export const tenants = pgTable('tenants', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: varchar('name', { length: 100 }).notNull(),
+  createdAt: created(),
+})
+
+const tenantFk = () =>
+  uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' })
+
+export const memberships = pgTable(
+  'memberships',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    tenantId: tenantFk(),
+    role: roleEnum('role').notNull(),
+    createdAt: created(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.tenantId] })],
+)
+
+export const personalities = pgTable('personalities', {
+  tenantId: tenantFk().primaryKey(),
+  assistantName: varchar('assistant_name', { length: 50 }).notNull().default('Assistant'),
+  persona: text('persona').notNull().default(''),
+  lore: text('lore').notNull().default(''),
+  communicationStyle: text('communication_style').notNull().default(''),
+  humorLevel: integer('humor_level').notNull().default(5),
+  responseLength: responseLengthEnum('response_length').notNull().default('short'),
+  language: varchar('language', { length: 50 }).notNull().default('English'),
+  preferredPhrases: jsonb('preferred_phrases').$type<string[]>().notNull().default([]),
+  prohibitedPhrases: jsonb('prohibited_phrases').$type<string[]>().notNull().default([]),
+  boundaries: text('boundaries').notNull().default(''),
+  streamKnowledge: text('stream_knowledge').notNull().default(''),
+  pronunciations: jsonb('pronunciations').$type<Record<string, string>>().notNull().default({}),
+  customInstructions: text('custom_instructions').notNull().default(''),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+})
+
+export const aiSettings = pgTable('ai_settings', {
+  tenantId: tenantFk().primaryKey(),
+  provider: varchar('provider', { length: 40 }).notNull().default('openai'),
+  model: varchar('model', { length: 100 }).notNull().default('gpt-6-luna'),
+  fallbackProvider: varchar('fallback_provider', { length: 40 }),
+  fallbackModel: varchar('fallback_model', { length: 100 }),
+  maxOutputTokens: integer('max_output_tokens').notNull().default(300),
+  reasoningEffort: varchar('reasoning_effort', { length: 20 }).default('none'),
+  requestTimeoutS: integer('request_timeout_s').notNull().default(20),
+  maxRetries: integer('max_retries').notNull().default(1),
+  contextMessages: integer('context_messages').notNull().default(12),
+  maxInputTokens: integer('max_input_tokens').notNull().default(8000),
+})
+
+export const budgetSettings = pgTable('budget_settings', {
+  tenantId: tenantFk().primaryKey(),
+  monthlyCapUsd: usd('monthly_cap_usd').notNull().default('10'),
+  dailyCapUsd: usd('daily_cap_usd').default('1'),
+  hourlyRequestLimit: integer('hourly_request_limit').default(150),
+  // Above this share of the monthly cap, only high-priority requests (streamer commands) run.
+  nonessentialCutoffPct: integer('nonessential_cutoff_pct').notNull().default(90),
+})
+
+/** An API key encrypted with ENCRYPTION_KEY. The plaintext never leaves the server. */
+export const providerCredentials = pgTable(
+  'provider_credentials',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantFk(),
+    provider: varchar('provider', { length: 40 }).notNull(),
+    encryptedSecret: bytea('encrypted_secret').notNull(),
+    keyHint: varchar('key_hint', { length: 12 }).notNull(),
+    createdAt: created(),
+  },
+  (t) => [unique().on(t.tenantId, t.provider)],
+)
+
+/**
+ * USD per million tokens. The newest row with effectiveFrom <= now applies.
+ * Cache writes have a standard-lifetime rate and an extended-lifetime rate.
+ */
+export const modelPrices = pgTable(
+  'model_prices',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    provider: varchar('provider', { length: 40 }).notNull(),
+    model: varchar('model', { length: 100 }).notNull(),
+    inputPerMtok: usd('input_per_mtok').notNull(),
+    cachedInputPerMtok: usd('cached_input_per_mtok').notNull(),
+    cacheWritePerMtok: usd('cache_write_per_mtok').notNull(),
+    cacheWriteExtendedPerMtok: usd('cache_write_extended_per_mtok').notNull(),
+    outputPerMtok: usd('output_per_mtok').notNull(),
+    effectiveFrom: ts('effective_from').notNull(),
+    sourceUrl: varchar('source_url', { length: 300 }).notNull(),
+  },
+  (t) => [unique().on(t.provider, t.model, t.effectiveFrom)],
+)
+
+/** One logical AI interaction, including its retries. Costs come from provider-reported usage. */
+export const aiRequests = pgTable(
+  'ai_requests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantFk(),
+    interactionType: varchar('interaction_type', { length: 40 }).notNull(),
+    priority: varchar('priority', { length: 10 }).notNull(),
+    isSimulated: boolean('is_simulated').notNull().default(false),
+    status: requestStatusEnum('status').notNull(),
+    provider: varchar('provider', { length: 40 }).notNull(),
+    model: varchar('model', { length: 100 }).notNull(),
+    reservedUsd: usd('reserved_usd').notNull(),
+    costUsd: usd('cost_usd'),
+    inputTokens: integer('input_tokens').notNull().default(0),
+    cachedInputTokens: integer('cached_input_tokens').notNull().default(0),
+    cacheWriteTokens: integer('cache_write_tokens').notNull().default(0),
+    outputTokens: integer('output_tokens').notNull().default(0),
+    reasoningTokens: integer('reasoning_tokens').notNull().default(0),
+    attempts: integer('attempts').notNull().default(0),
+    latencyMs: integer('latency_ms'),
+    error: text('error'),
+    providerResponseId: varchar('provider_response_id', { length: 100 }),
+    createdAt: ts('created_at').notNull().default(sql`clock_timestamp()`),
+    completedAt: ts('completed_at'),
+  },
+  (t) => [index('ai_requests_tenant_created_idx').on(t.tenantId, t.createdAt)],
+)
+
+export const chatMessages = pgTable(
+  'chat_messages',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantFk(),
+    source: messageSourceEnum('source').notNull(),
+    authorName: varchar('author_name', { length: 100 }).notNull(),
+    content: text('content').notNull(),
+    isSimulated: boolean('is_simulated').notNull().default(false),
+    aiRequestId: uuid('ai_request_id').references(() => aiRequests.id),
+    // clock_timestamp, not now(): messages written in one transaction must still order.
+    createdAt: ts('created_at').notNull().default(sql`clock_timestamp()`),
+  },
+  (t) => [index('chat_messages_tenant_created_idx').on(t.tenantId, t.createdAt)],
+)
+
+/** Records that a spending threshold was crossed, so each alert fires once per month. */
+export const budgetAlerts = pgTable(
+  'budget_alerts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantFk(),
+    period: varchar('period', { length: 7 }).notNull(),
+    thresholdPct: integer('threshold_pct').notNull(),
+    createdAt: created(),
+  },
+  (t) => [unique().on(t.tenantId, t.period, t.thresholdPct)],
+)
+
+/** An authorized Twitch account used by the bot. Tokens are encrypted with ENCRYPTION_KEY. */
+export const twitchConnections = pgTable(
+  'twitch_connections',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantFk(),
+    kind: twitchKindEnum('kind').notNull(),
+    twitchUserId: varchar('twitch_user_id', { length: 32 }).notNull(),
+    login: varchar('login', { length: 64 }).notNull(),
+    scopes: jsonb('scopes').$type<string[]>().notNull().default([]),
+    encryptedAccessToken: bytea('encrypted_access_token').notNull(),
+    encryptedRefreshToken: bytea('encrypted_refresh_token').notNull(),
+    accessExpiresAt: ts('access_expires_at').notNull(),
+    lastValidatedAt: ts('last_validated_at').notNull(),
+    // Set when Twitch rejects the refresh token; the streamer must reconnect.
+    invalidReason: varchar('invalid_reason', { length: 200 }),
+    connectedBy: text('connected_by').references(() => user.id, { onDelete: 'set null' }),
+    createdAt: created(),
+  },
+  (t) => [unique().on(t.tenantId, t.kind)],
+)
+
+/** A pending Twitch authorization. Single use, short-lived, bound to the starting session. */
+export const oauthStates = pgTable('oauth_states', {
+  stateHash: bytea('state_hash').primaryKey(),
+  tenantId: tenantFk(),
+  sessionId: text('session_id')
+    .notNull()
+    .references(() => session.id, { onDelete: 'cascade' }),
+  kind: twitchKindEnum('kind').notNull(),
+  expiresAt: ts('expires_at').notNull(),
+})
+
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    tenantId: uuid('tenant_id').references(() => tenants.id, { onDelete: 'cascade' }),
+    actorUserId: text('actor_user_id').references(() => user.id, { onDelete: 'set null' }),
+    action: varchar('action', { length: 80 }).notNull(),
+    details: jsonb('details').$type<Record<string, unknown>>().notNull().default({}),
+    ip: varchar('ip', { length: 64 }),
+    createdAt: created(),
+  },
+  (t) => [index('audit_logs_tenant_created_idx').on(t.tenantId, t.createdAt)],
+)

@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  backend:
+  server:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -23,17 +23,18 @@ jobs:
           --health-cmd "pg_isready -U stream" --health-interval 5s --health-timeout 5s --health-retries 10
     defaults:
       run:
-        working-directory: backend
+        working-directory: server
     steps:
       - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v7
-      - run: uv sync --frozen
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run mypy app
-      - run: uv run pytest -q
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run typecheck
+      - run: bun test
       - name: Dependency vulnerability scan
-        run: uv export --frozen --no-dev --format requirements-txt > /tmp/requirements.txt && uv run pip-audit -r /tmp/requirements.txt --disable-pip
+        run: bun audit --prod
 
   frontend:
     runs-on: ubuntu-latest

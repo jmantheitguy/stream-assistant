@@ -6,8 +6,8 @@ Last updated: 2026-12-22.
 
 ## Completed
 
-- Backend: FastAPI with async SQLAlchemy, Alembic migrations (run on deploy), JSON logs with secret redaction, health checks, and security headers.
-- Authentication: one-time setup token for the first admin, Argon2id passwords, server-side revocable sessions, CSRF tokens, login rate limiting, and tenant-scoped roles.
+- Server: Bun + Hono in TypeScript, Drizzle ORM with SQL migrations (run on deploy), JSON logs with secret redaction, health checks, and security headers. It replaced the earlier Python backend with the same API, so the dashboard did not change.
+- Authentication: Better Auth with email and password and public sign-up closed, a one-time setup token for the first admin, scrypt passwords, server-side revocable sessions, CSRF tokens, login rate limiting, and tenant-scoped roles.
 - AI core:
   - Provider abstraction with adapters for OpenAI (enabled), Anthropic, Gemini, Groq, xAI, OpenRouter, Ollama, and any OpenAI-compatible endpoint (all disabled).
   - Personality-driven prompts with prompt-injection separation and a prohibited-phrase filter.
@@ -32,26 +32,27 @@ Last updated: 2026-12-22.
 
 - OpenAI prompt caching needs a stable prefix of at least 1,024 tokens. A typical personality prompt is shorter, so cached tokens will probably read 0 until the personality grows. The explicit breakpoint request has not run against the live API yet.
 - Only the OpenAI adapter has been checked against a real SDK. The other adapters follow their official docs but have not run against live APIs.
-- The login rate limiter and Twitch token validator assume a single backend instance.
+- The login rate limiter and Twitch token validator assume a single server instance.
+- Moving from the Python backend means a fresh database. Nothing was deployed, so no data needs migrating.
 - Twitch callbacks require being signed in in the same browser session that started the connection.
 
 ## Test results
 
-- Backend: 23 tests pass against Postgres 17. They cover cost math for each provider's usage format, concurrent budget reservations (verified to fail without the row lock), the chat cutoff, alert thresholds, retries and billing of failed attempts, prompt-injection separation, prohibited phrases, tenant isolation, roles, CSRF, session revocation, and the Twitch OAuth state, scope, and encryption rules.
-- Lint and types: ruff and mypy are clean; oxlint has no errors.
-- Dependencies: no known vulnerabilities found by pip-audit or npm audit.
+- Server: 28 tests pass with `bun test` against Postgres 17. They cover cost math for each provider's usage format, concurrent budget reservations (verified to fail without the row lock), the chat cutoff, alert thresholds, retries and billing of failed attempts, prompt-injection separation, prohibited phrases, tenant isolation, roles, CSRF, session revocation, the Twitch OAuth state, scope, and encryption rules, login rate limiting, and the closed Better Auth sign-up endpoint.
+- Lint and types: `tsc` and oxlint are clean.
+- Dependencies: no known vulnerabilities found by bun audit or npm audit.
 - Container: builds, migrates a fresh database on boot, and serves the dashboard and API.
 
 ## Deployment status
 
-Not deployed. `railway.toml` sets the Dockerfile build, `/api/health/ready` health check, and restart-on-failure policy. Required variables: `DATABASE_URL` (reference the Postgres service), `ENCRYPTION_KEY`, `SETUP_TOKEN`, `PUBLIC_BASE_URL`, and optionally `OPENAI_API_KEY`, `TWITCH_CLIENT_ID`, and `TWITCH_CLIENT_SECRET`.
+Not deployed. `railway.toml` sets the Dockerfile build, `/api/health/ready` health check, and restart-on-failure policy. Required variables: `DATABASE_URL` (reference the Postgres service), `ENCRYPTION_KEY`, `BETTER_AUTH_SECRET`, `SETUP_TOKEN`, `PUBLIC_BASE_URL`, and optionally `OPENAI_API_KEY`, `TWITCH_CLIENT_ID`, and `TWITCH_CLIENT_SECRET`.
 
 ## Estimated operating costs
 
 | Item | Estimate per month | Basis |
 | --- | --- | --- |
 | AI (GPT-6 Luna) | about $2.00 | 15M input × $0.10/M + 1M output × $0.50/M, before any caching discount |
-| Railway app service | about $2–5 | One small always-on container, about 0.1 vCPU and 200 MB at idle |
+| Railway app service | about $2–5 | One small always-on container, about 0.1 vCPU and 75 MB at idle |
 | Railway Postgres | about $1–3 | Small database and volume |
 | Railway plan | $5 | Hobby plan, which includes $5 of usage |
 

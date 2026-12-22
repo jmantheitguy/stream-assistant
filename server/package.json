@@ -1,0 +1,29 @@
+{
+  "name": "stream-assistant-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/migrate.ts && bun src/index.ts",
+    "migrate": "bun src/migrate.ts",
+    "db:generate": "drizzle-kit generate",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src test"
+  },
+  "dependencies": {
+    "@better-auth/drizzle-adapter": "^1.7.31",
+    "better-auth": "^1.7.31",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^5.0.5",
+    "openai": "^7.80.0",
+    "postgres": "^4.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "drizzle-kit": "^0.31.11",
+    "oxlint": "^1.99.0",
+    "typescript": "^7.1.2"
+  }
+}

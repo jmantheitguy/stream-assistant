@@ -1,0 +1,101 @@
+// Entry point: API routes, Better Auth, security headers, the compiled dashboard, and the
+// hourly Twitch token validator.
+
+import { resolve, sep } from 'node:path'
+import { sql as dsql } from 'drizzle-orm'
+import { Hono } from 'hono'
+import { auth } from './auth'
+import { config } from './config'
+import { db, schema } from './db'
+import { type AppEnv, HttpError, requireAuth } from './http'
+import { log } from './log'
+import { authRoutes } from './routes/auth'
+import { playgroundRoutes } from './routes/playground'
+import { settingsRoutes } from './routes/settings'
+import { tenantTwitchRoutes, twitchCallback } from './routes/twitch'
+import { usageRoutes } from './routes/usage'
+import * as oauth from './twitch/oauth'
+
+const STATIC_DIR = resolve(import.meta.dir, '..', 'static')
+
+const CSP =
+  "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; " +
+  "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+
+export const app = new Hono<AppEnv>()
+
+app.use(async (c, next) => {
+  await next()
+  c.header('Content-Security-Policy', CSP)
+  c.header('X-Content-Type-Options', 'nosniff')
+  c.header('X-Frame-Options', 'DENY')
+  c.header('Referrer-Policy', 'same-origin')
+  if (config.ENVIRONMENT === 'production') c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  if (c.req.path.startsWith('/api/')) c.header('Cache-Control', 'no-store')
+})
+
+app.onError((err, c) => {
+  if (err instanceof HttpError) return c.json({ detail: err.detail }, err.status as 400)
+  log.error(`Unhandled error on ${c.req.method} ${c.req.path}`, { exc: err })
+  return c.json({ detail: 'Internal server error' }, 500)
+})
+
+app.get('/api/health/live', (c) => c.json({ status: 'ok' }))
+app.get('/api/health/ready', async (c) => {
+  try {
+    await db.execute(dsql`select 1`)
+    return c.json({ status: 'ok', database: 'up' })
+  } catch (err) {
+    log.error('Readiness check failed', { exc: err })
+    return c.json({ status: 'unavailable', database: 'down' }, 503)
+  }
+})
+
+// Custom routes first; anything else under /api/auth goes to Better Auth.
+app.route('/api/auth', authRoutes)
+app.all('/api/auth/*', (c) => auth.handler(c.req.raw))
+
+const tenant = new Hono<AppEnv>()
+tenant.use(requireAuth)
+tenant.route('/', settingsRoutes)
+tenant.route('/', usageRoutes)
+tenant.route('/playground', playgroundRoutes)
+tenant.route('/twitch', tenantTwitchRoutes)
+app.route('/api/tenants/:tenantId', tenant)
+app.route('/api/twitch', twitchCallback)
+
+app.all('/api/*', (c) => c.json({ detail: 'Not found' }, 404))
+
+// The compiled dashboard. Unknown non-API paths return index.html for client-side routing.
+app.get('*', async (c) => {
+  const file = resolve(STATIC_DIR, '.' + decodeURIComponent(c.req.path))
+  if (file.startsWith(STATIC_DIR + sep)) {
+    const asset = Bun.file(file)
+    if (await asset.exists()) {
+      const immutable = c.req.path.startsWith('/assets/')
+      return new Response(asset, { headers: immutable ? { 'Cache-Control': 'public, max-age=31536000, immutable' } : {} })
+    }
+  }
+  const index = Bun.file(resolve(STATIC_DIR, 'index.html'))
+  if (!(await index.exists())) return c.text('Dashboard not built. Run npm run build in frontend/.', 404)
+  return new Response(index, { headers: { 'Cache-Control': 'no-cache', 'Content-Type': 'text/html; charset=utf-8' } })
+})
+
+async function validateTwitchTokens() {
+  try {
+    const pairs = await db.select({ tenantId: schema.twitchConnections.tenantId, kind: schema.twitchConnections.kind }).from(schema.twitchConnections)
+    for (const { tenantId, kind } of pairs) await oauth.validateConnection(tenantId, kind)
+  } catch (err) {
+    log.error('Twitch token validation pass failed', { exc: err })
+  }
+}
+
+if (import.meta.main) {
+  const server = Bun.serve({
+    port: config.PORT,
+    fetch: (req, srv) => app.fetch(req, { requestIP: (r: Request) => srv.requestIP(r) }),
+  })
+  log.info(`Listening on ${server.port}`, { event: 'app.start' })
+  setInterval(validateTwitchTokens, 3600_000)
+  void validateTwitchTokens()
+}
