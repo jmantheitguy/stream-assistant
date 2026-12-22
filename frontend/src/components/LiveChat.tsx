@@ -5,6 +5,11 @@ import { api, fullTime, timeAgo, type ChatLine, type ChatSettings, type ChatStat
 import { useAuth, useTenantPath } from '../lib/auth'
 import { Badge, Button, Card, Dot, Notice, Switch, TextArea, TextField, cn } from './ui'
 
+const uptime = (iso: string) => {
+  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000))
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 
 /** One line about where live chat stands, and the next step when something is missing. */
@@ -108,6 +113,26 @@ export function LiveChatCard({ className }: { className?: string }) {
               </Link>
             </div>
           )}
+          {status.stream && (
+            <dl className="space-y-1 rounded-lg border border-line bg-panel-2/40 px-3 py-2.5 text-[13px]">
+              <div className="flex gap-2">
+                <dt className="w-16 shrink-0 text-muted">Title</dt>
+                <dd className="min-w-0 truncate" title={status.stream.title}>{status.stream.title || '–'}</dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="w-16 shrink-0 text-muted">Category</dt>
+                <dd className="min-w-0 truncate">{status.stream.category || '–'}</dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="w-16 shrink-0 text-muted">Stream</dt>
+                <dd>
+                  {status.stream.live && status.stream.started_at
+                    ? `Live for ${uptime(status.stream.started_at)}${status.stream.viewers != null ? ` · ${status.stream.viewers} watching` : ''}`
+                    : 'Offline'}
+                </dd>
+              </div>
+            </dl>
+          )}
           {live && (
             <p className="text-xs text-muted">
               Answers when someone mentions @{status.bot_login} or replies to it
@@ -156,6 +181,7 @@ export function ChatSettingsCard() {
   const { canEdit } = useAuth()
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [mentions, setMentions] = useState(true)
+  const [modsEdit, setModsEdit] = useState(true)
   const [result, setResult] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -163,6 +189,7 @@ export function ChatSettingsCard() {
     api<ChatStatus>('GET', path('/chat')).then((s) => {
       setStatus(s)
       setMentions(s.settings.reply_to_mentions)
+      setModsEdit(s.settings.mods_can_edit_stream)
     })
   }, [path])
 
@@ -172,7 +199,7 @@ export function ChatSettingsCard() {
     setBusy(true)
     setResult(null)
     try {
-      const next = await api<ChatStatus>('PUT', path('/chat'), { ...toSettings(new FormData(e.currentTarget), status.settings), reply_to_mentions: mentions })
+      const next = await api<ChatStatus>('PUT', path('/chat'), { ...toSettings(new FormData(e.currentTarget), status.settings), reply_to_mentions: mentions, mods_can_edit_stream: modsEdit })
       setStatus(next)
       setResult({ tone: 'success', text: 'Saved. Changes apply to the next message.' })
     } catch (err) {
@@ -229,6 +256,27 @@ export function ChatSettingsCard() {
                 defaultValue={s.user_cooldown_seconds}
                 hint="Seconds, also for mentions."
               />
+            </div>
+            <div className="space-y-3 rounded-lg border border-line px-4 py-3.5">
+              <div className="flex items-start justify-between gap-6">
+                <div>
+                  <p className="text-[13px] font-medium">Change the title and category from chat</p>
+                  <p className="mt-0.5 text-xs text-muted">
+                    You can always do this. Turn this on to let your Twitch moderators do it too. Viewers never can.
+                  </p>
+                </div>
+                <Switch label="Let moderators change the title and category" checked={modsEdit} onChange={setModsEdit} disabled={!canEdit} />
+              </div>
+              <ul className="space-y-1 font-mono text-[12px] text-text/90">
+                <li>@{status.bot_login ?? 'yourbot'} title Road to 100 followers</li>
+                <li>@{status.bot_login ?? 'yourbot'} category Just Chatting</li>
+              </ul>
+              <p className="text-xs text-muted">Leave the text off to see the current one. The bot confirms in chat once Twitch accepts the change.</p>
+              {status.channel_login && !status.can_edit_stream && (
+                <Notice tone="warn">
+                  Reconnect your channel account above to allow this. Twitch needs one more permission to change your title and category.
+                </Notice>
+              )}
             </div>
             <TextArea
               label="Ignored users"

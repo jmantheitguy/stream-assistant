@@ -91,6 +91,15 @@ export interface ChatSettings {
   cooldown_seconds: number
   user_cooldown_seconds: number
   ignored_users: string[]
+  mods_can_edit_stream: boolean
+}
+
+export interface StreamInfo {
+  title: string
+  category: string
+  live: boolean
+  started_at: string | null
+  viewers: number | null
 }
 
 /** Live Twitch chat, from setup steps through running. */
@@ -101,6 +110,8 @@ export interface ChatStatus {
   bot_login: string | null
   channel_login: string | null
   settings: ChatSettings
+  stream: StreamInfo | null
+  can_edit_stream: boolean
 }
 
 export interface ChatLine {

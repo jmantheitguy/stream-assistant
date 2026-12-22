@@ -43,6 +43,13 @@
       "when": 1797964973481,
       "tag": "0005_live_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797966772025,
+      "tag": "0006_stream_commands",
+      "breakpoints": true
     }
   ]
 }

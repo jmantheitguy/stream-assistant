@@ -7,6 +7,7 @@ import { type GenerateRequest, type GenerateResult, ProviderError, type Usage, e
 import * as budget from './budget'
 import { type Price, PriceMissing, estimateTokens, fromMicros, getPrice, usageCost, worstCaseCost } from './pricing'
 import { TWITCH_MESSAGE_LIMIT, type ChatLine, buildDeveloperPrompt, buildMessages, findProhibited } from './prompt'
+import { streamInfo } from '../twitch/stream'
 import { ProviderUnavailable, getProvider, resolveApiKey } from './registry'
 
 export type AIRequestRow = typeof schema.aiRequests.$inferSelect
@@ -67,11 +68,13 @@ export async function replyToChat(input: {
 
   const developerPrompt = buildDeveloperPrompt(personality)
   let lines = await history(tenantId, incoming!.createdAt, ai.contextMessages, isSimulated)
-  let messages = buildMessages(lines, author, text)
+  // The playground gets it too, so test replies match what chat would see.
+  const stream = await streamInfo(tenantId)
+  let messages = buildMessages(lines, author, text, stream)
   // Drop the oldest context until the estimate fits the configured input ceiling.
   while (lines.length && estimateTokens(developerPrompt + messages[0]!.content) > ai.maxInputTokens) {
     lines = lines.slice(1)
-    messages = buildMessages(lines, author, text)
+    messages = buildMessages(lines, author, text, stream)
   }
   const inputEstimate = estimateTokens(developerPrompt + messages[0]!.content)
   if (inputEstimate > ai.maxInputTokens) {

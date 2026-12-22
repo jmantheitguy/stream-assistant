@@ -8,6 +8,7 @@ import { db, schema } from '../db'
 import { type AppEnv, audit, anyMember, clientIp, editors, parseBody } from '../http'
 import { chatBots } from '../twitch/chatbot'
 import * as oauth from '../twitch/oauth'
+import { streamInfo } from '../twitch/stream'
 
 const s = schema.chatSettings
 const login = z
@@ -24,6 +25,7 @@ const SettingsBody = z.object({
   cooldown_seconds: z.number().int().min(5).max(3600),
   user_cooldown_seconds: z.number().int().min(0).max(3600),
   ignored_users: z.array(login).max(200),
+  mods_can_edit_stream: z.boolean(),
 })
 const PauseBody = z.object({ minutes: z.number().int().min(1).max(24 * 60) })
 
@@ -58,7 +60,12 @@ async function status(tenantId: string) {
       cooldown_seconds: settings!.cooldownSeconds,
       user_cooldown_seconds: settings!.userCooldownSeconds,
       ignored_users: settings!.ignoredUsers,
+      mods_can_edit_stream: settings!.modsCanEditStream,
     },
+    // What the bot knows about the stream, when the channel account is connected.
+    stream: state === 'unavailable' || state === 'needs_accounts' ? null : await streamInfo(tenantId),
+    // The channel account needs channel:manage:broadcast for title and category commands.
+    can_edit_stream: !!broadcaster && !broadcaster.invalidReason && broadcaster.scopes.includes('channel:manage:broadcast'),
   }
 }
 
@@ -80,6 +87,7 @@ export const chatRoutes = new Hono<AppEnv>()
           cooldownSeconds: body.cooldown_seconds,
           userCooldownSeconds: body.user_cooldown_seconds,
           ignoredUsers: [...new Set(body.ignored_users)],
+          modsCanEditStream: body.mods_can_edit_stream,
           // Turning replies on again ends a pause.
           ...(body.enabled && !before!.enabled ? { pausedUntil: null } : {}),
           updatedAt: new Date(),

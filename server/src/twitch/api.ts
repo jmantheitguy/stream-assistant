@@ -15,16 +15,51 @@ export class HelixError extends Error {
   }
 }
 
-async function helix(path: string, token: string, body: unknown): Promise<any> {
+async function helix(path: string, token: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<any> {
   const res = await fetch(`${HELIX}${path}`, {
-    method: 'POST',
+    method,
     headers: { Authorization: `Bearer ${token}`, 'Client-Id': config.TWITCH_CLIENT_ID ?? '', 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(10_000),
   })
-  const data: any = await res.json().catch(() => ({}))
-  if (!res.ok) throw new HelixError(res.status, `Twitch ${path} responded ${res.status}: ${String(data.message ?? '').slice(0, 150)}`)
+  const data: any = res.status === 204 ? {} : await res.json().catch(() => ({}))
+  if (!res.ok) throw new HelixError(res.status, `Twitch ${path.split('?')[0]} responded ${res.status}: ${String(data.message ?? '').slice(0, 150)}`)
   return data
+}
+
+export interface StreamInfo {
+  title: string
+  category: string
+  live: boolean
+  started_at: string | null
+  viewers: number | null
+}
+
+/** The channel's title and category, and whether it is live. */
+export async function getStreamInfo(token: string, broadcasterId: string): Promise<StreamInfo> {
+  const id = encodeURIComponent(broadcasterId)
+  const [channel, streams] = await Promise.all([helix(`/channels?broadcaster_id=${id}`, token), helix(`/streams?user_id=${id}&type=live`, token)])
+  const c = channel.data?.[0] ?? {}
+  const live = streams.data?.[0]
+  return {
+    title: String(c.title ?? ''),
+    category: String(c.game_name ?? ''),
+    live: !!live,
+    started_at: live?.started_at ?? null,
+    viewers: live ? Number(live.viewer_count) : null,
+  }
+}
+
+/** Finds a category by name: an exact match first, otherwise Twitch's best search result. */
+export async function findCategory(token: string, name: string): Promise<{ id: string; name: string } | null> {
+  const exact = await helix(`/games?name=${encodeURIComponent(name)}`, token)
+  const hit = exact.data?.[0] ?? (await helix(`/search/categories?first=1&query=${encodeURIComponent(name)}`, token)).data?.[0]
+  return hit ? { id: String(hit.id), name: String(hit.name) } : null
+}
+
+/** Changes the title or category. Needs the broadcaster's token with channel:manage:broadcast. */
+export async function updateChannel(token: string, broadcasterId: string, change: { title?: string; game_id?: string }): Promise<void> {
+  await helix(`/channels?broadcaster_id=${encodeURIComponent(broadcasterId)}`, token, change, 'PATCH')
 }
 
 /** Subscribes a WebSocket session to the bot's view of one channel's chat. */

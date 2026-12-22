@@ -183,6 +183,8 @@ export const chatSettings = pgTable('chat_settings', {
     .notNull()
     .default(['nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot', 'wizebot', 'soundalerts', 'sery_bot']),
   pausedUntil: ts('paused_until'),
+  // Whether moderators, not only the streamer, may change the title and category through the bot.
+  modsCanEditStream: boolean('mods_can_edit_stream').notNull().default(true),
   updatedAt: ts('updated_at').notNull().defaultNow(),
 })
 

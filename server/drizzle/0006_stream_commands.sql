@@ -1,0 +1,1 @@
+ALTER TABLE "chat_settings" ADD COLUMN "mods_can_edit_stream" boolean DEFAULT true NOT NULL;

@@ -17,9 +17,10 @@ export const KINDS: Kind[] = ['broadcaster', 'bot']
 export type Connection = typeof schema.twitchConnections.$inferSelect
 
 // Minimum scopes for a cloud chatbot. Later phases add scopes here; connections missing
-// any of them show "Reconnect needed" in the dashboard.
+// any of them show "Reconnect needed" in the dashboard. channel:manage:broadcast lets the
+// streamer and mods change the title and category through the bot.
 export const REQUIRED_SCOPES: Record<Kind, string[]> = {
-  broadcaster: ['channel:bot'],
+  broadcaster: ['channel:bot', 'channel:manage:broadcast'],
   bot: ['user:read:chat', 'user:write:chat', 'user:bot'],
 }
 

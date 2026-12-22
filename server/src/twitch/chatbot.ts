@@ -9,9 +9,10 @@ import { and, eq, isNull } from 'drizzle-orm'
 import { replyToChat } from '../ai/conversation'
 import { db, schema } from '../db'
 import { log } from '../log'
-import { sendChatMessage, subscribeToChat } from './api'
+import { HelixError, findCategory, getStreamInfo, sendChatMessage, subscribeToChat, updateChannel } from './api'
 import { EVENTSUB_URL, EventSubSocket, type Metadata, type SocketState } from './eventsub'
 import * as oauth from './oauth'
+import { forgetStreamInfo } from './stream'
 
 /** Messages older than this when they would be answered are left alone. */
 export const STALE_MS = 30_000
@@ -36,6 +37,7 @@ export interface ChatEvent {
   message: { text: string; fragments?: { type: string; mention?: { user_id: string } | null }[] }
   reply?: { parent_user_id: string } | null
   source_broadcaster_user_id?: string | null
+  badges?: { set_id: string }[]
 }
 
 export type Decision =
@@ -46,6 +48,7 @@ export type Decision =
   | 'duplicate'
   | 'stored' // kept as context, no reply
   | 'queued'
+  | 'stream_command' // the streamer or a mod changed (or asked for) the title or category
 
 /** Per-channel pacing. In memory: the bot runs in one server instance. */
 interface Pace {
@@ -73,6 +76,83 @@ export const mentionsBot = (ctx: ChatContext, e: ChatEvent) =>
   !!e.message.fragments?.some((f) => f.type === 'mention' && f.mention?.user_id === ctx.botId) ||
   new RegExp(`(^|\\W)@${ctx.botLogin}\\b`, 'i').test(e.message.text)
 
+/** Twitch's title limit. */
+export const TITLE_MAX = 140
+
+export interface StreamCommand {
+  kind: 'title' | 'category'
+  value: string // empty: report the current one
+}
+
+/** "@bot title New title", "@bot category Just Chatting" (or "game"). Must start with the mention. */
+export function parseStreamCommand(ctx: ChatContext, text: string): StreamCommand | null {
+  const m = /^@(\w+)[,:]?\s+(title|category|game)\b[,:]?\s*([\s\S]*)$/i.exec(text.trim())
+  if (!m || m[1]!.toLowerCase() !== ctx.botLogin.toLowerCase()) return null
+  return { kind: m[2]!.toLowerCase() === 'title' ? 'title' : 'category', value: m[3]!.trim() }
+}
+
+/** The streamer always; moderators unless the streamer turned that off. */
+const mayEditStream = (ctx: ChatContext, e: ChatEvent, modsAllowed: boolean) =>
+  e.chatter_user_id === ctx.broadcasterId ||
+  !!e.badges?.some((b) => b.set_id === 'broadcaster' || (modsAllowed && b.set_id === 'moderator'))
+
+const RECONNECT = 'I can’t change the stream yet. The streamer needs to reconnect their channel account on the Stream Assistant dashboard.'
+
+/** Runs a title or category command and returns what the bot should say. */
+async function runStreamCommand(ctx: ChatContext, e: ChatEvent, cmd: StreamCommand): Promise<string> {
+  try {
+    const token = await oauth.getAccessToken(ctx.tenantId, 'broadcaster')
+    if (!cmd.value) {
+      const info = await getStreamInfo(token, ctx.broadcasterId)
+      return cmd.kind === 'title' ? `The title is: ${info.title || '(none)'}` : `The category is ${info.category || 'not set'}.`
+    }
+    let said: string
+    let details: Record<string, unknown>
+    if (cmd.kind === 'title') {
+      if (cmd.value.length > TITLE_MAX) return `Titles can be at most ${TITLE_MAX} characters. That one is ${cmd.value.length}.`
+      await updateChannel(token, ctx.broadcasterId, { title: cmd.value })
+      said = `Title updated: ${cmd.value}`
+      details = { title: cmd.value }
+    } else {
+      const category = await findCategory(token, cmd.value)
+      if (!category) return `No Twitch category matches “${cmd.value}”.`
+      await updateChannel(token, ctx.broadcasterId, { game_id: category.id })
+      said = `Category set to ${category.name}.`
+      details = { category: category.name }
+    }
+    forgetStreamInfo(ctx.tenantId)
+    await db.insert(schema.auditLogs).values({
+      action: cmd.kind === 'title' ? 'stream.title_changed' : 'stream.category_changed',
+      actorUserId: null,
+      tenantId: ctx.tenantId,
+      details: { ...details, by: e.chatter_user_login, via: 'chat' },
+    })
+    return said
+  } catch (err) {
+    // Only report success after Twitch confirms it; say what went wrong otherwise.
+    if (err instanceof oauth.TwitchAuthError || (err instanceof HelixError && (err.status === 401 || err.status === 403))) return RECONNECT
+    log.warn('Stream command failed', { tenant_id: ctx.tenantId, event: 'chat.stream_command_failed', exc: err })
+    return 'Twitch didn’t accept that change. Try again in a moment.'
+  }
+}
+
+async function answerStreamCommand(ctx: ChatContext, e: ChatEvent, cmd: StreamCommand) {
+  const text = await runStreamCommand(ctx, e, cmd)
+  const [row] = await db
+    .insert(schema.chatMessages)
+    .values({ tenantId: ctx.tenantId, source: 'assistant', authorName: ctx.botLogin, content: text })
+    .returning({ id: schema.chatMessages.id })
+  const m = schema.chatMessages
+  try {
+    const result = await sendChatMessage(await oauth.getAccessToken(ctx.tenantId, 'bot'), ctx.broadcasterId, ctx.botId, text, e.message_id)
+    if (result.sent) await db.update(m).set({ externalId: result.messageId }).where(eq(m.id, row!.id))
+    else await db.update(m).set({ deliveryError: result.reason }).where(eq(m.id, row!.id))
+  } catch (err) {
+    await db.update(m).set({ deliveryError: (err as Error).message.slice(0, 200) }).where(eq(m.id, row!.id))
+    throw err
+  }
+}
+
 /**
  * Handles one chat message. Returns what it decided; when it queues a reply, `done`
  * settles once the reply was sent or given up.
@@ -96,8 +176,14 @@ export async function handleChatMessage(ctx: ChatContext, e: ChatEvent, sentAt: 
   if (!incoming) return { decision: 'duplicate' }
 
   const now = chatbotDeps.now()
-  if (!settings.enabled || (settings.pausedUntil && settings.pausedUntil.getTime() > now)) return { decision: 'stored' }
+  // An old message, such as one delivered late after a reconnect, is never acted on.
   if (now - sentAt.getTime() > STALE_MS) return { decision: 'stored' }
+  // Title and category commands work even while replies are paused: they were asked for directly.
+  const command = parseStreamCommand(ctx, text)
+  if (command && mayEditStream(ctx, e, settings.modsCanEditStream)) {
+    return { decision: 'stream_command', done: answerStreamCommand(ctx, e, command) }
+  }
+  if (!settings.enabled || (settings.pausedUntil && settings.pausedUntil.getTime() > now)) return { decision: 'stored' }
 
   const pace = paceFor(ctx.tenantId)
   const mentioned = settings.replyToMentions && mentionsBot(ctx, e)

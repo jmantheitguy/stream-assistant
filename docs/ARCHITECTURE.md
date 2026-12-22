@@ -33,6 +33,8 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 | Prompt layout | Stable developer prompt first, chat as JSON in a user message | Lets providers cache the prefix, and keeps viewer text out of the instruction channel. |
 | Desktop framework | Tauri 2 (Rust core, system WebView), evaluated in Phase 4 | Far smaller memory and disk footprint than Electron; whisper.cpp and OBS WebSocket bind naturally from Rust. |
 | Twitch chat transport | EventSub over WebSocket from the app, one connection per channel with replies on, using the bot's token | No public webhook endpoint or secret rotation needed for one instance; conduits later for scale. Replies go out through Helix as the bot, threaded under the message they answer. |
+| Stream context | Title, category, and uptime from Helix, cached for a minute, sent as JSON in the user message | The developer prompt stays identical between requests for caching, and the streamer-set title stays data. |
+| Stream changes from chat | `@bot title …` and `@bot category …`, parsed without the AI, for the broadcaster and (by default) moderators by Twitch badge | Predictable commands run deterministically and cost nothing; a reply reports success only after Twitch's API confirms. Natural-language actions wait for tool calling in Phase 6. |
 | Chat engagement | Always answer mentions and replies to the bot; join in on a set share (default 5%) of other messages; channel and per-viewer cooldowns; at most 3 replies waiting; skip ignored users, `!commands`, Shared Chat partners, and messages over 30 s old | Keeps the bot useful without flooding chat, including after a reconnect. Chat stays JSON data in the prompt, so viewers cannot rewrite instructions. |
 
 ## Repository layout
@@ -68,7 +70,7 @@ Every streamer-owned table has `tenant_id`, and every query filters on it. Acces
 | `ai_requests` | One row per AI interaction: reservation, provider-reported tokens, cost, latency, attempts, errors. |
 | `budget_alerts` | Records each 50/75/90/100% threshold once per month. |
 | `chat_messages` | Playground and live Twitch chat, flagged `is_simulated`. Live rows carry Twitch's message ID (unique per channel, so redeliveries and the bot's own echoed replies are handled once) and, for a reply Twitch refused, why. |
-| `chat_settings` | Live chat on/off, pause, answering mentions, chance of unprompted replies, channel and per-viewer cooldowns, ignored users. |
+| `chat_settings` | Live chat on/off, pause, answering mentions, chance of unprompted replies, channel and per-viewer cooldowns, ignored users, whether moderators may change the title and category. |
 | `twitch_connections` | Broadcaster and bot accounts, encrypted tokens, scopes, validity. |
 | `oauth_states` | Pending Twitch authorizations: single use, ten-minute expiry, bound to the login session. |
 | `audit_logs` | Configuration and security events with actor and IP. |
@@ -161,7 +163,7 @@ Untrusted inputs are chat, transcriptions, external API responses, and AI-genera
 - [x] Twitch account connections (broadcaster and bot), pulled forward from Phase 3
 - [x] Backend rewritten in Bun + Hono with Better Auth, keeping the same API
 - [ ] Deploy to Railway (needs approval for the recurring cost)
-- [x] Phase 3: EventSub chat, chat replies, cooldowns and engagement policy (stream title and category context still to do)
+- [x] Phase 3: EventSub chat, chat replies, cooldowns and engagement policy, stream context, title and category changes from chat
 - [x] Password reset and access emails (Resend), ownership transfer, Sign in with Twitch, Postgres rate limits, daily cleanup
 - [ ] Phase 4: Tauri companion, pairing, WSS protocol, tray, health reporting
 - [ ] Phase 5: whisper.cpp, wake word, push-to-talk, voice commands, local TTS
