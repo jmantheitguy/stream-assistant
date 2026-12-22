@@ -75,7 +75,7 @@ export type Role = 'streamer' | 'manager' | 'moderator'
 export const roleLabel: Record<Role, string> = { streamer: 'Owner', manager: 'Manager', moderator: 'Moderator' }
 
 /** Dashboard areas a delegate can be allowed to change. Mirrors server/src/permissions.ts. */
-export const PERMISSIONS = ['personality', 'ai_budget', 'playground', 'live_chat', 'activity', 'api_keys', 'twitch'] as const
+export const PERMISSIONS = ['personality', 'ai_budget', 'playground', 'live_chat', 'activity', 'api_keys', 'twitch', 'discord'] as const
 export type Permission = (typeof PERMISSIONS)[number]
 
 export const permissionLabel: Record<Permission, { name: string; help: string }> = {
@@ -86,6 +86,7 @@ export const permissionLabel: Record<Permission, { name: string; help: string }>
   activity: { name: 'Activity log', help: 'See who changed what' },
   api_keys: { name: 'API keys', help: 'Add and remove AI provider keys' },
   twitch: { name: 'Twitch', help: 'Connect and disconnect Twitch accounts' },
+  discord: { name: 'Discord', help: 'Choose where new clips are posted' },
 }
 
 /** Starting points on the Team page. Mirrors PRESETS on the server. */
@@ -135,6 +136,16 @@ export interface TeamRole {
   permissions: Permission[]
   twitch_logins: string[]
   members: number
+}
+
+export interface DiscordStatus {
+  configured: boolean
+  connected: boolean
+  guild_name: string | null
+  channel_id: string | null
+  channel_name: string | null
+  last_posted_at: string | null
+  problem: string | null
 }
 
 export interface StreamInfo {

@@ -46,6 +46,13 @@ const schema = z.object({
   TWITCH_CLIENT_SECRET: optional,
   PUBLIC_BASE_URL: z.string().default('http://localhost:8000'),
 
+  // Discord application (https://discord.com/developers/applications) whose bot posts new
+  // clips to a channel in the streamer's own server. Redirect URL:
+  // {PUBLIC_BASE_URL}/api/discord/callback. Turn on "Requires OAuth2 Code Grant" on the Bot page.
+  DISCORD_CLIENT_ID: optional,
+  DISCORD_CLIENT_SECRET: optional,
+  DISCORD_BOT_TOKEN: optional,
+
   // Email through Resend (https://resend.com): password reset links, access notices, and
   // password-change alerts. Without a key, email is off and invite links are copied by hand.
   RESEND_API_KEY: optional,

@@ -38,6 +38,7 @@ const PERMISSION_LABEL: Record<Permission, string> = {
   activity: 'the activity log',
   api_keys: 'API keys',
   twitch: 'Twitch connections',
+  discord: 'the Discord clips channel',
 }
 const canDo = (p: Permission[]) =>
   p.length ? `You can work on ${p.map((x) => PERMISSION_LABEL[x]).join(', ')}.` : 'You can see how the channel’s co-host is doing, without changing anything.'

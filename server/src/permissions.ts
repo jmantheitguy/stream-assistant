@@ -12,7 +12,7 @@
 
 import { z } from 'zod'
 
-export const PERMISSIONS = ['personality', 'ai_budget', 'playground', 'live_chat', 'activity', 'api_keys', 'twitch'] as const
+export const PERMISSIONS = ['personality', 'ai_budget', 'playground', 'live_chat', 'activity', 'api_keys', 'twitch', 'discord'] as const
 export type Permission = (typeof PERMISSIONS)[number]
 export const PermissionList = z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length).transform((l) => PERMISSIONS.filter((p) => l.includes(p)))
 

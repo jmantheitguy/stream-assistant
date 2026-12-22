@@ -57,6 +57,13 @@
       "when": 1797979639138,
       "tag": "0007_custom_roles_and_permissions",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797980473116,
+      "tag": "0008_discord_clips",
+      "breakpoints": true
     }
   ]
 }

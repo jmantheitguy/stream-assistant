@@ -8,6 +8,7 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { replyToChat } from '../ai/conversation'
 import { db, schema } from '../db'
+import { announceClip } from '../discord'
 import { log } from '../log'
 import { HelixError, createClip, findCategory, getClip, getStreamInfo, sendChatMessage, subscribeToChat, updateChannel } from './api'
 import { EVENTSUB_URL, EventSubSocket, type Metadata, type SocketState } from './eventsub'
@@ -129,6 +130,8 @@ async function makeClip(ctx: ChatContext, e: ChatEvent): Promise<string> {
         tenantId: ctx.tenantId,
         details: { clip_id: id, url, by: e.chatter_user_login, via: 'chat' },
       })
+      // Posting to Discord can't hold up the chat confirmation or fail it.
+      void announceClip(ctx.tenantId, e.chatter_user_name || e.chatter_user_login, url)
       return `Clip made: ${url}`
     }
   }

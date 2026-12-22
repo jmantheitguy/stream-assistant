@@ -30,6 +30,10 @@ const labels: Record<string, string> = {
   'role.created': 'Custom role created',
   'role.updated': 'Custom role changed',
   'role.deleted': 'Custom role deleted',
+  'discord.connected': 'Discord bot added',
+  'discord.channel_set': 'Discord clips channel chosen',
+  'discord.disconnected': 'Discord bot removed',
+  'stream.clip_created': 'Clip made',
   'channel.transferred': 'Ownership transferred',
   'member.removed': 'Access removed',
   'member.left': 'Left the channel',
@@ -51,6 +55,8 @@ function summary(e: AuditEntry): string | null {
   if (e.action === 'member.grant_cancelled') return String(d.email ?? '')
   if (e.action === 'member.joined') return granted(d)
   if (e.action === 'member.role_changed') return `${d.name} · ${access(d.from)} → ${access(d.to)}`
+  if (e.action === 'discord.channel_set') return `${d.guild} · #${d.channel}`
+  if (e.action.startsWith('discord.')) return String(d.guild ?? '')
   if (e.action.startsWith('role.')) return [d.name, Array.isArray(d.permissions) ? access(d.permissions) : null].filter(Boolean).join(' · ')
   if (e.action === 'member.removed') return String(d.name ?? '')
   if (e.action === 'ai_settings.updated') return `${d.provider} · ${d.model}`

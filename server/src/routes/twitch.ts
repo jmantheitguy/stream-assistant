@@ -119,10 +119,11 @@ export const twitchCallback = new Hono<AppEnv>().get('/callback', requireAuth, a
   const [pending] = state
     ? await db.delete(schema.oauthStates).where(eq(schema.oauthStates.stateHash, hashToken(state))).returning()
     : []
-  if (!pending || pending.sessionId !== session.id || pending.expiresAt < new Date()) {
+  if (!pending || pending.kind === 'discord' || pending.sessionId !== session.id || pending.expiresAt < new Date()) {
     return back(c, { error: 'This Twitch sign-in link expired or was started in another session. Try again.' })
   }
-  const { kind, tenantId } = pending
+  const { tenantId } = pending
+  const kind = pending.kind as oauth.Kind
   if (c.req.query('error')) return back(c, { error: c.req.query('error_description') || 'Twitch authorization was cancelled.' })
   const code = c.req.query('code')
   if (!code) return back(c, { error: 'Twitch did not return an authorization code.' })

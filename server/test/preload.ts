@@ -9,6 +9,9 @@ process.env.SETUP_TOKEN = 'test-setup-token'
 process.env.OPENAI_API_KEY = 'sk-test-platform-key-0000'
 process.env.TWITCH_CLIENT_ID = 'test-client'
 process.env.TWITCH_CLIENT_SECRET = 'test-secret'
+process.env.DISCORD_CLIENT_ID = 'discord-client'
+process.env.DISCORD_CLIENT_SECRET = 'discord-secret'
+process.env.DISCORD_BOT_TOKEN = 'discord-bot-token'
 process.env.RESEND_API_KEY = 're_test_key'
 process.env.EMAIL_FROM = 'Stream Assistant <bot@example.com>'
 process.env.COOKIE_SECURE = 'false'
@@ -28,6 +31,6 @@ const { outbox } = await import('./helpers')
 afterEach(async () => {
   outbox.length = 0
   await db.execute(dsql`truncate audit_logs, chat_messages, ai_requests, budget_alerts, provider_credentials,
-    oauth_states, invites, twitch_connections, memberships, personalities, ai_settings, budget_settings,
+    oauth_states, invites, twitch_connections, discord_connections, memberships, personalities, ai_settings, budget_settings,
     session, account, verification, rate_limits, "user", tenants cascade`)
 })

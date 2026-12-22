@@ -5,6 +5,7 @@ import { PROVIDERS } from '../src/ai/registry'
 import { db, schema } from '../src/db'
 import { type ChatContext, type ChatEvent, chatBots, chatbotDeps, handleChatMessage, resetPacing } from '../src/twitch/chatbot'
 import { eventsubTiming } from '../src/twitch/eventsub'
+import { idle as discordIdle } from '../src/discord'
 import { forgetStreamInfo } from '../src/twitch/stream'
 import * as oauth from '../src/twitch/oauth'
 import { type Client, makeUser, setupStreamer, signIn } from './helpers'
@@ -31,6 +32,7 @@ let clipCreates = 0
 let clipStatus = 202
 let clipReadyAfter = 2 // checks; Infinity: never finishes
 let clipChecks = 0
+let discordPosts: { url: string; body: unknown }[] = []
 const CATEGORIES = [{ id: '509658', name: 'Just Chatting' }, { id: '1', name: 'Celeste' }, { id: '33214', name: 'Fortnite' }]
 
 beforeEach(() => {
@@ -49,6 +51,7 @@ beforeEach(() => {
   clipStatus = 202
   clipReadyAfter = 2
   clipChecks = 0
+  discordPosts = []
   resetPacing()
   forgetStreamInfo()
   Object.assign(chatbotDeps, { now: () => clock, random: () => 0.99, sleep: async () => undefined })
@@ -107,6 +110,10 @@ beforeEach(() => {
       subscriptions.push({ body, auth: new Headers(init?.headers).get('authorization') })
       if (rejectSubscriptions) return Response.json({ status: 401, message: 'Invalid OAuth token' }, { status: 401 })
       return Response.json({ data: [{ id: 'sub1', status: 'enabled' }] }, { status: 202 })
+    }
+    if (url.startsWith('https://discord.com/api/v10/channels/')) {
+      discordPosts.push({ url, body })
+      return Response.json({ id: 'msg1' })
     }
     throw new Error(`unexpected fetch ${url}`)
   }) as typeof fetch
@@ -560,4 +567,21 @@ test('chat rules refuse custom roles from another channel and groups that do not
   const access2 = structuredClone(settings.access)
   access2.commands.title.group = 'nope'
   expect((await s.send('PUT', s.path('/chat'), { ...settings, access: access2 })).status).toBe(422)
+})
+
+test("a finished clip is also posted to the channel's Discord", async () => {
+  const { s, ctx } = await liveChannel()
+  live = { started_at: new Date(clock - 3_600_000).toISOString(), viewer_count: 12 }
+  await db.insert(schema.discordConnections).values({ tenantId: s.tenantId, guildId: '900', guildName: 'Hangout', channelId: '12', channelName: 'clips' })
+  expect(await handle(ctx, msg('@mybot clip', 'modsam', mod))).toBe('stream_command')
+  await discordIdle()
+  expect(discordPosts).toEqual([
+    { url: 'https://discord.com/api/v10/channels/12/messages', body: { content: '🎬 New clip, made by **modsam** in chat\nhttps://clips.twitch.tv/Clip1', allowed_mentions: { parse: [] } } },
+  ])
+  // A clip Twitch never finished is not announced.
+  clock += 60_000
+  clipReadyAfter = 99
+  await handle(ctx, msg('@mybot clip', 'modsam', mod))
+  await discordIdle()
+  expect(discordPosts).toHaveLength(1)
 })

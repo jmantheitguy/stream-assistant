@@ -71,6 +71,7 @@ Every streamer-owned table has `tenant_id`, and every query filters on it. Acces
 | `ai_requests` | One row per AI interaction: reservation, provider-reported tokens, cost, latency, attempts, errors. |
 | `budget_alerts` | Records each 50/75/90/100% threshold once per month. |
 | `chat_messages` | Playground and live Twitch chat, flagged `is_simulated`. Live rows carry Twitch's message ID (unique per channel, so redeliveries and the bot's own echoed replies are handled once) and, for a reply Twitch refused, why. |
+| `discord_connections` | Per tenant, the Discord server the bot was added to (from Discord's token exchange), the chosen clips channel, when the last clip was posted, and why the last post failed. |
 | `chat_settings` | Live chat on/off, pause, answering mentions, chance of unprompted replies, channel and per-viewer cooldowns, ignored users, and `access`: who may use each chat command (see Permissions). |
 | `twitch_connections` | Broadcaster and bot accounts, encrypted tokens, scopes, validity. |
 | `oauth_states` | Pending Twitch authorizations: single use, ten-minute expiry, bound to the login session. |
@@ -111,6 +112,10 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 | `GET /tenants/{id}/chat`, `GET .../chat/recent` | member | Live chat state (from missing accounts through connected), settings with command rules, custom role names, and the latest messages. |
 | `PUT /tenants/{id}/chat`, `POST .../chat/pause`, `POST .../chat/resume` | `live_chat` | Turn replies on or off, change engagement settings and command rules, pause for some minutes. |
 | `POST .../twitch/{kind}/check`, `DELETE .../twitch/{kind}` | `twitch` | Validate now; disconnect and revoke. |
+| `GET /tenants/{id}/discord` | member | Whether Discord is set up on the server, the bot's server and clips channel, and the last post's result. |
+| `POST /tenants/{id}/discord/connect` | `discord` | Returns Discord's add-to-server URL (`bot` scope, View Channel, Send Messages, Embed Links, code grant). |
+| `GET /discord/callback` | signed in, same session | Exchanges the code; the response names the server, and the user token is revoked at once. |
+| `GET .../discord/channels`, `PUT .../discord/channel`, `POST .../discord/test`, `DELETE .../discord` | `discord` | List the server's text channels, choose one, send a test message, remove the bot. |
 
 ## Permissions
 
@@ -125,6 +130,7 @@ Defined in `server/src/permissions.ts`. Owners can do everything; platform admin
 | `activity` | Reading the activity log. |
 | `api_keys` | Provider API keys. |
 | `twitch` | Twitch connections. |
+| `discord` | The Discord server and clips channel. |
 
 Chat commands (`replies`, `title`, `category`, `clip`) each have a rule: a Twitch audience (`broadcaster`, `moderator`, `vip`, `subscriber`, `everyone`, each including the narrower ones, judged by the message's badges) plus custom roles. A command can follow a group's rule instead of its own; the default `stream` group (moderators) holds title, category, and clip, and replies are open to everyone. A custom role in a rule covers its Twitch usernames and the linked Twitch accounts of members who hold it. The broadcaster can always use every command.
 

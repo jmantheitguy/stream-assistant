@@ -12,6 +12,8 @@ import { startDailyCleanup } from './jobs'
 import { log } from './log'
 import { authRoutes } from './routes/auth'
 import { chatRoutes } from './routes/chat'
+import { idle as discordIdle } from './discord'
+import { discordCallback, tenantDiscordRoutes } from './routes/discord'
 import { playgroundRoutes } from './routes/playground'
 import { settingsRoutes } from './routes/settings'
 import { channelRoutes, inviteRoutes, teamRoutes } from './routes/team'
@@ -67,8 +69,10 @@ tenant.route('/', teamRoutes)
 tenant.route('/playground', playgroundRoutes)
 tenant.route('/twitch', tenantTwitchRoutes)
 tenant.route('/chat', chatRoutes)
+tenant.route('/discord', tenantDiscordRoutes)
 app.route('/api/tenants/:tenantId', tenant)
 app.route('/api/twitch', twitchCallback)
+app.route('/api/discord', discordCallback)
 app.route('/api/invites', inviteRoutes)
 app.route('/api/channels', channelRoutes)
 
@@ -118,6 +122,7 @@ if (import.meta.main) {
     log.info('Shutting down', { event: 'app.stop' })
     chatBots.stopAll()
     await server.stop()
+    await discordIdle()
     process.exit(0)
   })
 }

@@ -1,6 +1,7 @@
 import { Bot, Radio } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
+import { DiscordCard } from '../components/DiscordCard'
 import { ChatSettingsCard } from '../components/LiveChat'
 import { Button, Dot, Notice, PageHeader, cn } from '../components/ui'
 import { api, timeAgo } from '../lib/api'
@@ -165,8 +166,9 @@ export default function TwitchPage() {
           )
         })}
       </div>
-      <div className="mt-6">
+      <div className="mt-6 space-y-6">
         <ChatSettingsCard />
+        <DiscordCard />
       </div>
     </>
   )

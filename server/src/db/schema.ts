@@ -339,8 +339,28 @@ export const oauthStates = pgTable('oauth_states', {
   sessionId: text('session_id')
     .notNull()
     .references(() => session.id, { onDelete: 'cascade' }),
-  kind: twitchKindEnum('kind').notNull(),
+  // Which connection the sign-in is for: a Twitch account kind, or the Discord bot.
+  kind: varchar('kind', { length: 16 }).$type<'broadcaster' | 'bot' | 'discord'>().notNull(),
   expiresAt: ts('expires_at').notNull(),
+})
+
+/**
+ * The Discord server a channel added the bot to, and the text channel it posts clips in.
+ * The server comes from Discord's token exchange, never from the browser.
+ */
+export const discordConnections = pgTable('discord_connections', {
+  tenantId: uuid('tenant_id')
+    .primaryKey()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  guildId: varchar('guild_id', { length: 32 }).notNull(),
+  guildName: varchar('guild_name', { length: 100 }).notNull(),
+  channelId: varchar('channel_id', { length: 32 }),
+  channelName: varchar('channel_name', { length: 100 }),
+  connectedBy: text('connected_by').references(() => user.id, { onDelete: 'set null' }),
+  lastPostedAt: ts('last_posted_at'),
+  // Why the last post failed, such as the bot losing access to the channel. Cleared on success.
+  lastError: varchar('last_error', { length: 300 }),
+  createdAt: created(),
 })
 
 /**
