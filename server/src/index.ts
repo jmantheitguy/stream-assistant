@@ -8,6 +8,7 @@ import { auth } from './auth'
 import { config } from './config'
 import { db, schema } from './db'
 import { type AppEnv, HttpError, requireAuth } from './http'
+import { startDailyCleanup } from './jobs'
 import { log } from './log'
 import { authRoutes } from './routes/auth'
 import { playgroundRoutes } from './routes/playground'
@@ -102,4 +103,5 @@ if (import.meta.main) {
   log.info(`Listening on ${server.port}`, { event: 'app.start' })
   setInterval(validateTwitchTokens, 3600_000)
   void validateTwitchTokens()
+  startDailyCleanup()
 }

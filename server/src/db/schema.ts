@@ -307,6 +307,13 @@ export const invites = pgTable(
   (t) => [index('invites_tenant_idx').on(t.tenantId), index('invites_email_idx').on(t.email)],
 )
 
+/** Sign-in and setup attempt counters (see RateLimiter). Old rows are removed daily. */
+export const rateLimits = pgTable('rate_limits', {
+  key: text('key').primaryKey(),
+  windowStart: ts('window_start').notNull(),
+  hits: integer('hits').notNull(),
+})
+
 export const auditLogs = pgTable(
   'audit_logs',
   {

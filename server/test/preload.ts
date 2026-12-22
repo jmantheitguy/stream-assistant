@@ -22,10 +22,8 @@ await migrate(db, { migrationsFolder: new URL('../drizzle', import.meta.url).pat
 // Every test starts from empty tables and fresh rate limits.
 const { afterEach } = await import('bun:test')
 const { sql: dsql } = await import('drizzle-orm')
-const { loginLimiter } = await import('../src/security')
 afterEach(async () => {
-  loginLimiter.hits.clear()
   await db.execute(dsql`truncate audit_logs, chat_messages, ai_requests, budget_alerts, provider_credentials,
     oauth_states, invites, twitch_connections, memberships, personalities, ai_settings, budget_settings,
-    session, account, verification, "user", tenants cascade`)
+    session, account, verification, rate_limits, "user", tenants cascade`)
 })

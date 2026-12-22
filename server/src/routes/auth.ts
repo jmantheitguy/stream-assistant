@@ -122,7 +122,7 @@ export const authRoutes = new Hono<AppEnv>()
   .post('/setup', async (c) => {
     const body = await parseBody(c, SetupBody)
     const ip = clientIp(c)
-    if (!loginLimiter.allow(`setup:${ip ?? 'unknown'}`)) throw new HttpError(429, 'Too many attempts. Try again later.')
+    if (!(await loginLimiter.allow(`setup:${ip ?? 'unknown'}`))) throw new HttpError(429, 'Too many attempts. Try again later.')
     if (!config.SETUP_TOKEN || !safeEqual(body.setup_token, config.SETUP_TOKEN)) throw new HttpError(403, 'Invalid setup token')
 
     await db.transaction(async (tx) => {
@@ -141,7 +141,7 @@ export const authRoutes = new Hono<AppEnv>()
   .post('/login', async (c) => {
     const body = await parseBody(c, LoginBody)
     const ip = clientIp(c) ?? 'unknown'
-    if (!(loginLimiter.allow(`ip:${ip}`) && loginLimiter.allow(`email:${body.email}`))) {
+    if (!((await loginLimiter.allow(`ip:${ip}`)) && (await loginLimiter.allow(`email:${body.email}`)))) {
       throw new HttpError(429, 'Too many sign-in attempts. Try again later.')
     }
     try {
@@ -167,7 +167,7 @@ export const authRoutes = new Hono<AppEnv>()
   .post('/password', requireAuth, async (c) => {
     const body = await parseBody(c, PasswordBody)
     const { user, session } = c.get('auth')
-    if (!loginLimiter.allow(`password:${user.id}`)) throw new HttpError(429, 'Too many attempts. Try again later.')
+    if (!(await loginLimiter.allow(`password:${user.id}`))) throw new HttpError(429, 'Too many attempts. Try again later.')
     let result: { headers: Headers; response: { token: string | null } }
     try {
       // Signs out every other device; this one gets a fresh session.

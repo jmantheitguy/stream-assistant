@@ -186,7 +186,7 @@ export const inviteRoutes = new Hono<AppEnv>()
     // Creates the account for the invited email, claims every grant for it, and signs in.
     const body = await parseBody(c, NewAccountBody)
     const ip = clientIp(c)
-    if (!loginLimiter.allow(`invite:${ip ?? 'unknown'}`)) throw new HttpError(429, 'Too many attempts. Try again later.')
+    if (!(await loginLimiter.allow(`invite:${ip ?? 'unknown'}`))) throw new HttpError(429, 'Too many attempts. Try again later.')
     const { invite } = await findInvite(c.req.param('token'))
     await db.transaction(async (tx) => {
       const [existing] = await tx.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, invite.email))

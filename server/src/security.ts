@@ -2,6 +2,7 @@
 
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { config } from './config'
+import { sql } from './db'
 
 const KEY = Buffer.from(config.ENCRYPTION_KEY, 'base64')
 const VERSION = 1
@@ -37,26 +38,23 @@ export function safeEqual(a: string, b: string): boolean {
 }
 
 /**
- * Sliding-window limiter held in process memory. Good enough for one instance; move it to
- * Postgres or Redis before running several, or each instance allows the full limit.
+ * Fixed-window counter in Postgres, so limits survive restarts and hold across instances.
+ * One atomic upsert per check: the window resets once it has passed.
  */
 export class RateLimiter {
-  readonly hits = new Map<string, number[]>()
   constructor(
     private limit: number,
     private windowMs: number,
   ) {}
 
-  allow(key: string): boolean {
-    const now = performance.now()
-    const recent = (this.hits.get(key) ?? []).filter((t) => now - t <= this.windowMs)
-    if (recent.length >= this.limit) {
-      this.hits.set(key, recent)
-      return false
-    }
-    recent.push(now)
-    this.hits.set(key, recent)
-    return true
+  async allow(key: string): Promise<boolean> {
+    const rows = await sql<{ hits: number }[]>`
+      insert into rate_limits (key, window_start, hits) values (${key}, now(), 1)
+      on conflict (key) do update set
+        hits = case when rate_limits.window_start < now() - ${`${this.windowMs} milliseconds`}::interval then 1 else rate_limits.hits + 1 end,
+        window_start = case when rate_limits.window_start < now() - ${`${this.windowMs} milliseconds`}::interval then now() else rate_limits.window_start end
+      returning hits`
+    return rows[0]!.hits <= this.limit
   }
 }
 

@@ -104,3 +104,17 @@ test("Better Auth's own sign-up endpoint is closed", async () => {
   )
   expect(r.status).toBe(404)
 })
+
+test('cleanup removes expired sessions and stale counters but keeps live ones', async () => {
+  const { cleanup } = await import('../src/jobs')
+  const { db, schema } = await import('../src/db')
+  const s = await setupStreamer()
+  await new Client().request('POST', '/api/auth/login', { email: 'owner@example.com', password: 'wrong password!' })
+  const [{ userId }] = (await db.select({ userId: schema.session.userId }).from(schema.session)) as [{ userId: string }]
+  await db.insert(schema.session).values({ id: 'old', userId, token: 'old-token', expiresAt: new Date(Date.now() - 1000) })
+  const counts = await cleanup(new Date(Date.now() + 2 * 24 * 3600 * 1000 - 60_000))
+  // The live session expires in seven days, so only the expired one goes; counters are two days old.
+  expect(counts.sessions).toBe(1)
+  expect(counts.rate_limits).toBeGreaterThan(0)
+  expect((await s.request('GET', '/api/auth/me')).status).toBe(200)
+})
