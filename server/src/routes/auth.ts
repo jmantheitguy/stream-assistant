@@ -6,7 +6,7 @@ import { APIError } from 'better-auth'
 import { and, asc, count, eq, gt, isNull, sql } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
-import { auth, passwordChangedEmail } from '../auth'
+import { auth, passwordChangedEmail, twitchLoginEnabled } from '../auth'
 import { config } from '../config'
 import { db, schema } from '../db'
 import { emailEnabled, sendEmail } from '../email'
@@ -96,12 +96,17 @@ export async function me(user: { id: string; email: string; name: string; isPlat
     .innerJoin(schema.tenants, eq(schema.tenants.id, schema.memberships.tenantId))
     .where(eq(schema.memberships.userId, user.id))
     .orderBy(asc(schema.memberships.createdAt))
+  const [twitch] = await db
+    .select({ linked_at: schema.account.createdAt })
+    .from(schema.account)
+    .where(and(eq(schema.account.userId, user.id), eq(schema.account.providerId, 'twitch')))
   return {
     id: user.id,
     email: user.email,
     display_name: user.name,
     is_platform_admin: !!user.isPlatformAdmin,
     csrf_token: csrfFor(sessionToken),
+    twitch_linked_at: twitch?.linked_at ?? null,
     memberships: rows,
   }
 }
@@ -120,7 +125,7 @@ export async function signIn(c: Context<AppEnv>, emailAddress: string, password:
 export const authRoutes = new Hono<AppEnv>()
   .get('/setup-status', async (c) => {
     const [row] = await db.select({ n: count() }).from(schema.user)
-    return c.json({ needs_setup: row!.n === 0, setup_enabled: !!config.SETUP_TOKEN, email_enabled: emailEnabled() })
+    return c.json({ needs_setup: row!.n === 0, setup_enabled: !!config.SETUP_TOKEN, email_enabled: emailEnabled(), twitch_login_enabled: twitchLoginEnabled })
   })
 
   .post('/setup', async (c) => {
@@ -217,6 +222,42 @@ export const authRoutes = new Hono<AppEnv>()
 
   // Better Auth's link-redirect endpoint; this dashboard links straight to its own page.
   .get('/reset-password/:token', (c) => c.json({ detail: 'Not found' }, 404))
+
+  .post('/twitch/sign-in', async (c) => {
+    // Returns Twitch's authorization URL. Better Auth sets the state cookie and finishes the
+    // sign-in at /api/auth/callback/twitch, then sends the browser to / (or /?error=...).
+    if (!twitchLoginEnabled) throw new HttpError(503, 'Sign in with Twitch is not set up on this server')
+    if (!(await loginLimiter.allow(`twitch:${clientIp(c) ?? 'unknown'}`))) throw new HttpError(429, 'Too many sign-in attempts. Try again later.')
+    const { headers, response } = await auth.api.signInSocial({
+      body: { provider: 'twitch', callbackURL: '/', errorCallbackURL: '/', disableRedirect: true },
+      headers: c.req.raw.headers,
+      returnHeaders: true,
+    })
+    forwardCookies(c, headers)
+    return c.json({ url: response.url })
+  })
+
+  .post('/twitch/link', requireAuth, async (c) => {
+    if (!twitchLoginEnabled) throw new HttpError(503, 'Sign in with Twitch is not set up on this server')
+    const { headers, response } = await auth.api.linkSocialAccount({
+      body: { provider: 'twitch', callbackURL: '/account?twitch=linked', errorCallbackURL: '/account', disableRedirect: true },
+      headers: c.req.raw.headers,
+      returnHeaders: true,
+    })
+    forwardCookies(c, headers)
+    return c.json({ url: response.url })
+  })
+
+  .delete('/twitch', requireAuth, async (c) => {
+    // The email-and-password login always remains, so unlinking never locks anyone out.
+    const { user, session } = c.get('auth')
+    const removed = await db
+      .delete(schema.account)
+      .where(and(eq(schema.account.userId, user.id), eq(schema.account.providerId, 'twitch')))
+      .returning({ id: schema.account.id })
+    if (removed.length) await audit(db, 'auth.twitch_unlinked', { actorUserId: user.id, ip: clientIp(c) })
+    return c.json(await me(user, session.token))
+  })
 
   .get('/me', requireAuth, async (c) => {
     const { user, session } = c.get('auth')

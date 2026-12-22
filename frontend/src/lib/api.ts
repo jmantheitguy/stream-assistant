@@ -80,6 +80,7 @@ export interface Me {
   display_name: string
   is_platform_admin: boolean
   csrf_token: string
+  twitch_linked_at: string | null
   memberships: { tenant_id: string; tenant_name: string; role: Role }[]
 }
 

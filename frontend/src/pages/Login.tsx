@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import AuthShell from '../components/AuthShell'
+import TwitchGlyph, { twitchError } from '../components/TwitchGlyph'
 import { Button, Notice, TextField } from '../components/ui'
 import { api, type Me } from '../lib/api'
 import { useAuth } from '../lib/auth'
@@ -8,6 +9,7 @@ import { useAuth } from '../lib/auth'
 interface SetupStatus {
   needs_setup: boolean
   email_enabled: boolean
+  twitch_login_enabled: boolean
 }
 
 const linkClass = 'text-[13px] font-medium text-accent hover:underline focus-visible:underline focus-visible:outline-none'
@@ -19,14 +21,30 @@ export default function Login({ forgot = false }: { forgot?: boolean }) {
   const [status, setStatus] = useState<SetupStatus | null>(null)
   const [mode, setMode] = useState<'signin' | 'forgot'>(forgot ? 'forgot' : 'signin')
   const [sentTo, setSentTo] = useState('')
-  const [error, setError] = useState('')
+  // A failed Twitch sign-in comes back as /?error=code.
+  const [error, setError] = useState(() => {
+    const code = new URLSearchParams(window.location.search).get('error')
+    return code ? twitchError(code) : ''
+  })
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
+    if (window.location.search) navigate(window.location.pathname, { replace: true })
     api<SetupStatus>('GET', '/api/auth/setup-status')
       .then(setStatus)
-      .catch(() => setStatus({ needs_setup: false, email_enabled: false }))
-  }, [])
+      .catch(() => setStatus({ needs_setup: false, email_enabled: false, twitch_login_enabled: false }))
+  }, [navigate])
+
+  async function twitch() {
+    setBusy(true)
+    setError('')
+    try {
+      window.location.assign((await api<{ url: string }>('POST', '/api/auth/twitch/sign-in')).url)
+    } catch (err) {
+      setError((err as Error).message)
+      setBusy(false)
+    }
+  }
 
   function show(next: 'signin' | 'forgot') {
     setMode(next)
@@ -124,6 +142,19 @@ export default function Login({ forgot = false }: { forgot?: boolean }) {
         <Button type="submit" className="w-full" disabled={busy}>
           {busy ? 'Please wait…' : needsSetup ? 'Create account' : 'Sign in'}
         </Button>
+        {!needsSetup && status.twitch_login_enabled && (
+          <>
+            <div className="flex items-center gap-3 text-xs text-faint" aria-hidden="true">
+              <span className="h-px flex-1 bg-line" />
+              or
+              <span className="h-px flex-1 bg-line" />
+            </div>
+            <Button type="button" variant="secondary" className="w-full" disabled={busy} onClick={twitch}>
+              <span className="text-[#a970ff]"><TwitchGlyph /></span> Sign in with Twitch
+            </Button>
+            <p className="text-center text-xs text-muted">Works after you link Twitch from your Account page.</p>
+          </>
+        )}
       </form>
     </AuthShell>
   )

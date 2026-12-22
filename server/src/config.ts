@@ -40,8 +40,8 @@ const schema = z.object({
   OPENAI_COMPATIBLE_BASE_URL: optional,
   OPENAI_COMPATIBLE_API_KEY: optional,
 
-  // Twitch application (https://dev.twitch.tv/console/apps). Redirect URL:
-  // {PUBLIC_BASE_URL}/api/twitch/callback
+  // Twitch application (https://dev.twitch.tv/console/apps). Redirect URLs:
+  // {PUBLIC_BASE_URL}/api/twitch/callback and {PUBLIC_BASE_URL}/api/auth/callback/twitch
   TWITCH_CLIENT_ID: optional,
   TWITCH_CLIENT_SECRET: optional,
   PUBLIC_BASE_URL: z.string().default('http://localhost:8000'),

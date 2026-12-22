@@ -3,11 +3,19 @@
 
 import { drizzleAdapter } from '@better-auth/drizzle-adapter'
 import { betterAuth } from 'better-auth'
+import { createAuthMiddleware } from 'better-auth/api'
 import { config } from './config'
 import { db, schema } from './db'
 import { appUrl, message, sendEmail } from './email'
 
 const RESET_TTL_SECONDS = 3600
+
+/** Sign in with Twitch uses the same Twitch application as the channel connections. */
+export const twitchLoginEnabled = !!(config.TWITCH_CLIENT_ID && config.TWITCH_CLIENT_SECRET)
+
+/** Twitch only proves who someone is, so its tokens are dropped instead of stored. */
+const withoutTokens = <T extends { providerId?: string }>(data: T): T =>
+  data.providerId === 'twitch' ? { ...data, accessToken: null, refreshToken: null, idToken: null, accessTokenExpiresAt: null, refreshTokenExpiresAt: null } : data
 
 export const auth = betterAuth({
   appName: 'Stream Assistant',
@@ -43,12 +51,60 @@ export const auth = betterAuth({
       void sendEmail(passwordChangedEmail(user))
     },
   },
+  // Sign in with Twitch works only for an account that linked Twitch from its Account page:
+  // it never creates accounts, and never links one just because the emails match.
+  socialProviders: twitchLoginEnabled
+    ? { twitch: { clientId: config.TWITCH_CLIENT_ID!, clientSecret: config.TWITCH_CLIENT_SECRET!, disableSignUp: true } }
+    : {},
+  account: {
+    accountLinking: { enabled: true, disableImplicitLinking: true, trustedProviders: ['twitch'], allowDifferentEmails: true },
+  },
+  databaseHooks: {
+    account: {
+      create: {
+        before: async (data) => ({ data: withoutTokens(data) }),
+        after: async (account) => {
+          if (account.providerId !== 'twitch') return
+          await db.insert(schema.auditLogs).values({ action: 'auth.twitch_linked', actorUserId: account.userId, details: {} })
+        },
+      },
+      // Twitch is the only social provider, so any update carrying tokens is a Twitch re-link.
+      update: {
+        before: async (data) => ({
+          data: 'accessToken' in data || 'idToken' in data ? { ...data, accessToken: null, refreshToken: null, idToken: null } : data,
+        }),
+      },
+    },
+  },
+  hooks: {
+    // After a Twitch sign-in: the same audit entry and access claiming as /api/auth/login.
+    after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== '/callback/:id' || !ctx.context.newSession) return
+      const { user } = ctx.context.newSession
+      await db.insert(schema.auditLogs).values({ action: 'auth.login', actorUserId: user.id, details: { via: 'twitch' } })
+      const { claimGrants } = await import('./routes/auth')
+      await claimGrants(db, user.id, user.email.toLowerCase(), null)
+    }),
+  },
   user: { additionalFields: { isPlatformAdmin: { type: 'boolean', defaultValue: false, input: false } } },
   session: { expiresIn: config.SESSION_TTL_HOURS * 3600 },
   // Sign-in, sign-out, and password changes go through /api/auth/login, /logout, and
   // /password, which add rate limits, audit entries, and the dashboard's response shape.
   // Password resets go through /api/auth/forgot-password and /reset-password for rate limits.
-  disabledPaths: ['/sign-in/email', '/sign-up/email', '/sign-out', '/change-password', '/request-password-reset', '/reset-password'],
+  // Twitch sign-in, linking, and unlinking go through /api/auth/twitch/* for CSRF checks and rate limits.
+  disabledPaths: [
+    '/sign-in/email',
+    '/sign-up/email',
+    '/sign-out',
+    '/change-password',
+    '/request-password-reset',
+    '/reset-password',
+    '/sign-in/social',
+    '/link-social',
+    '/unlink-account',
+    '/get-access-token',
+    '/refresh-token',
+  ],
   // Reset tokens are stored as hashes, so a copy of the database holds no usable links.
   verification: { storeIdentifier: 'hashed' },
   advanced: {
