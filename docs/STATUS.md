@@ -30,7 +30,7 @@ Last updated: 2026-12-22.
 
 ## In progress / next
 
-1. Deploy to Railway: a new project with an app service and Postgres. **Waiting on approval.**
+1. Create the first administrator at https://streambot.vtuberoffices.com with the `SETUP_TOKEN` from the app service's Railway variables.
 2. Create a Resend account, verify a sending domain, and set `RESEND_API_KEY` and `EMAIL_FROM`. Then send a real reset email to confirm delivery.
 3. Set `OPENAI_API_KEY` (or save a key in the dashboard) and run a live reply to confirm caching parameters and usage parsing against the real API.
 4. Register a Twitch application with both redirect URLs (`/api/twitch/callback` and `/api/auth/callback/twitch`), set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, connect both accounts, turn on live chat, and try Sign in with Twitch. Live chat has only run against a local stand-in for Twitch's EventSub server, plus a real Twitch handshake with placeholder tokens.
@@ -56,7 +56,12 @@ Last updated: 2026-12-22.
 
 ## Deployment status
 
-Not deployed. `railway.toml` sets the Dockerfile build, `/api/health/ready` health check, and restart-on-failure policy. Required variables: `DATABASE_URL` (reference the Postgres service), `ENCRYPTION_KEY`, `BETTER_AUTH_SECRET`, `SETUP_TOKEN`, `PUBLIC_BASE_URL`, and optionally `OPENAI_API_KEY`, `TWITCH_CLIENT_ID`, and `TWITCH_CLIENT_SECRET`.
+Deployed on Railway in the project `stream-assistant` (production environment) at https://streambot.vtuberoffices.com. It has two services: `app`, built from this repository's `main` branch with the Dockerfile and redeployed on each push, and `Postgres`, the official Railway database. Migrations run on each boot, and `railway.toml` sets the `/api/health/ready` health check and restart-on-failure policy.
+
+The app service's variables:
+- Set: `ENVIRONMENT=production`, `PORT=8000`, `DATABASE_URL` (a reference to Postgres), `PUBLIC_BASE_URL=https://streambot.vtuberoffices.com` (DNS in Cloudflare: a DNS-only CNAME to Railway plus its verification TXT record), `ENABLED_AI_PROVIDERS=openai`, and `LOG_LEVEL=info`.
+- Generated once by Railway and never shown: `ENCRYPTION_KEY`, `BETTER_AUTH_SECRET`, and `SETUP_TOKEN`. Keep `ENCRYPTION_KEY`; changing it makes saved API keys and Twitch tokens unreadable.
+- Empty until the accounts exist: `OPENAI_API_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, `RESEND_API_KEY`, and `EMAIL_FROM`. Each feature stays off while its values are empty.
 
 ## Estimated operating costs
 
