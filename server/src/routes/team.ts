@@ -6,8 +6,8 @@
 import { and, asc, eq, gt, isNull } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { config } from '../config'
 import { db, schema } from '../db'
+import { appUrl, message, sendEmail } from '../email'
 import { type AppEnv, HttpError, anyMember, audit, clientIp, ownerOnly, parseBody, requireAuth } from '../http'
 import { hashToken, loginLimiter, newToken } from '../security'
 import { claimGrants, createChannel, createCredentialUser, email, me, newPassword, signIn } from './auth'
@@ -16,7 +16,9 @@ const INVITE_TTL_MS = 14 * 24 * 3600 * 1000
 const i = schema.invites
 const m = schema.memberships
 
-const inviteUrl = (token: string) => `${config.PUBLIC_BASE_URL.replace(/\/+$/, '')}/invite/${token}`
+const inviteUrl = (token: string) => appUrl(`/invite/${token}`)
+
+const ROLE_LABEL = { manager: 'Manager', moderator: 'Moderator' } as const
 
 /** Roles an owner can grant. Ownership itself is never delegated. */
 const DelegateRole = z.enum(['manager', 'moderator'])
@@ -57,7 +59,11 @@ export const teamRoutes = new Hono<AppEnv>()
     const body = await parseBody(c, GrantBody)
     const { tenantId } = c.get('access')
     const actor = c.get('auth').user
+    // Each grant can send an email, so one account cannot use this to mail many strangers.
+    if (!(await loginLimiter.allow(`grant:${actor.id}`))) throw new HttpError(429, 'Too many invites. Try again later.')
     const details = { email: body.email, role: body.role }
+    const [channel] = await db.select({ name: schema.tenants.name }).from(schema.tenants).where(eq(schema.tenants.id, tenantId))
+    const intro = `${actor.name} gave you ${ROLE_LABEL[body.role]} access to ${channel!.name} on Stream Assistant.`
     const [existing] = await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, body.email))
     if (existing) {
       await db.transaction(async (tx) => {
@@ -66,7 +72,13 @@ export const teamRoutes = new Hono<AppEnv>()
         await tx.insert(m).values({ userId: existing.id, tenantId, role: body.role })
         await audit(tx, 'member.granted', { actorUserId: actor.id, tenantId, ip: clientIp(c), details })
       })
-      return c.json({ status: 'granted' }, 201)
+      const emailed = await sendEmail(
+        message(body.email, `You can now help run ${channel!.name}`, [intro, 'Sign in and pick the channel from the channel menu.'], {
+          label: 'Open Stream Assistant',
+          url: appUrl(),
+        }),
+      )
+      return c.json({ status: 'granted', emailed }, 201)
     }
     const token = newToken()
     const expiresAt = new Date(Date.now() + INVITE_TTL_MS)
@@ -76,7 +88,17 @@ export const teamRoutes = new Hono<AppEnv>()
       await tx.insert(i).values({ tenantId, email: body.email, tokenHash: hashToken(token), role: body.role, createdBy: actor.id, expiresAt })
       await audit(tx, 'member.granted', { actorUserId: actor.id, tenantId, ip: clientIp(c), details: { ...details, pending: true } })
     })
-    return c.json({ status: 'pending', url: inviteUrl(token), expires_at: expiresAt }, 201)
+    const emailed = await sendEmail(
+      message(
+        body.email,
+        `${actor.name} invited you to help run ${channel!.name}`,
+        [intro, 'Create your account with this email to get started. The link expires in 14 days.'],
+        { label: 'Create your account', url: inviteUrl(token) },
+        'If you were not expecting this, you can ignore it.',
+      ),
+    )
+    // The link is returned either way, so the owner can still copy it if the email bounces.
+    return c.json({ status: 'pending', url: inviteUrl(token), expires_at: expiresAt, emailed }, 201)
   })
 
   .delete('/delegates/pending/:inviteId', ownerOnly, async (c) => {

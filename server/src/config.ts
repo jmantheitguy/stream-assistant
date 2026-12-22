@@ -46,6 +46,12 @@ const schema = z.object({
   TWITCH_CLIENT_SECRET: optional,
   PUBLIC_BASE_URL: z.string().default('http://localhost:8000'),
 
+  // Email through Resend (https://resend.com): password reset links, access notices, and
+  // password-change alerts. Without a key, email is off and invite links are copied by hand.
+  RESEND_API_KEY: optional,
+  // A sender on a domain verified in Resend, such as "Stream Assistant <bot@example.com>".
+  EMAIL_FROM: optional,
+
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).default(24 * 7),
   // Cookies are Secure everywhere except local development over plain HTTP.
   COOKIE_SECURE: bool,
@@ -59,6 +65,10 @@ function load(): Config {
   if (!parsed.success) {
     const problems = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('\n  ')
     console.error(`Invalid configuration:\n  ${problems}`)
+    process.exit(1)
+  }
+  if (parsed.data.RESEND_API_KEY && !parsed.data.EMAIL_FROM) {
+    console.error('Invalid configuration:\n  EMAIL_FROM: required when RESEND_API_KEY is set')
     process.exit(1)
   }
   return parsed.data

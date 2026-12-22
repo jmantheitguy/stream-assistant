@@ -1,20 +1,39 @@
-import { Bot } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router'
+import AuthShell from '../components/AuthShell'
 import { Button, Notice, TextField } from '../components/ui'
 import { api, type Me } from '../lib/api'
 import { useAuth } from '../lib/auth'
 
-export default function Login() {
+interface SetupStatus {
+  needs_setup: boolean
+  email_enabled: boolean
+}
+
+const linkClass = 'text-[13px] font-medium text-accent hover:underline focus-visible:underline focus-visible:outline-none'
+
+/** Sign-in, first-run setup, and (at /forgot-password) the request for a reset link. */
+export default function Login({ forgot = false }: { forgot?: boolean }) {
   const { signedIn } = useAuth()
-  const [needsSetup, setNeedsSetup] = useState<boolean | null>(null)
+  const navigate = useNavigate()
+  const [status, setStatus] = useState<SetupStatus | null>(null)
+  const [mode, setMode] = useState<'signin' | 'forgot'>(forgot ? 'forgot' : 'signin')
+  const [sentTo, setSentTo] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    api<{ needs_setup: boolean }>('GET', '/api/auth/setup-status')
-      .then((s) => setNeedsSetup(s.needs_setup))
-      .catch(() => setNeedsSetup(false))
+    api<SetupStatus>('GET', '/api/auth/setup-status')
+      .then(setStatus)
+      .catch(() => setStatus({ needs_setup: false, email_enabled: false }))
   }, [])
+
+  function show(next: 'signin' | 'forgot') {
+    setMode(next)
+    setError('')
+    setSentTo('')
+    navigate(next === 'forgot' ? '/forgot-password' : '/', { replace: true })
+  }
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -22,7 +41,12 @@ export default function Login() {
     setBusy(true)
     setError('')
     try {
-      signedIn(await api<Me>('POST', needsSetup ? '/api/auth/setup' : '/api/auth/login', form))
+      if (mode === 'forgot') {
+        await api('POST', '/api/auth/forgot-password', { email: form.email })
+        setSentTo(form.email!.trim())
+      } else {
+        signedIn(await api<Me>('POST', status?.needs_setup ? '/api/auth/setup' : '/api/auth/login', form))
+      }
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -30,30 +54,55 @@ export default function Login() {
     }
   }
 
-  if (needsSetup === null) return null
-  return (
-    <div className="grid min-h-full place-items-center px-4 py-12">
-      <div className="w-full max-w-sm">
-        <div className="mb-8 flex flex-col items-center text-center">
-          <div className="grid size-11 place-items-center rounded-xl bg-accent text-white">
-            <Bot size={22} />
-          </div>
-          <h1 className="mt-4 text-xl font-semibold">{needsSetup ? 'Set up Stream Assistant' : 'Sign in'}</h1>
-          <p className="mt-1 text-sm text-muted">
-            {needsSetup
-              ? 'Create the administrator account. You need the setup token from the server configuration.'
-              : 'Sign in to manage your AI co-host.'}
+  if (!status) return null
+  const needsSetup = status.needs_setup
+
+  if (mode === 'forgot') {
+    return (
+      <AuthShell title="Reset your password" description="We’ll email you a link to choose a new one.">
+        <div className="space-y-4 rounded-xl border border-line bg-panel p-6">
+          {!status.email_enabled ? (
+            <Notice tone="warn">Password reset by email isn’t set up on this server. Ask the person who runs it for a reset link.</Notice>
+          ) : sentTo ? (
+            <Notice tone="success">
+              If an account uses {sentTo}, a reset link is on its way. It works once, for one hour. Check your spam folder if it doesn’t arrive.
+            </Notice>
+          ) : (
+            <form onSubmit={submit} className="space-y-4">
+              <TextField label="Email" name="email" type="email" required autoComplete="email" autoFocus />
+              {error && <Notice tone="error">{error}</Notice>}
+              <Button type="submit" className="w-full" disabled={busy}>
+                {busy ? 'Sending…' : 'Email me a reset link'}
+              </Button>
+            </form>
+          )}
+          <p className="text-center">
+            <button type="button" onClick={() => show('signin')} className={linkClass}>
+              Back to sign in
+            </button>
           </p>
         </div>
-        <form onSubmit={submit} className="space-y-4 rounded-xl border border-line bg-panel p-6">
-          {needsSetup && (
-            <>
-              <TextField label="Setup token" name="setup_token" type="password" required autoComplete="off" />
-              <TextField label="Your name" name="display_name" required maxLength={100} />
-              <TextField label="Channel name" name="channel_name" required maxLength={100} hint="Your Twitch channel or brand name." />
-            </>
-          )}
-          <TextField label="Email" name="email" type="email" required autoComplete="email" />
+      </AuthShell>
+    )
+  }
+
+  return (
+    <AuthShell
+      title={needsSetup ? 'Set up Stream Assistant' : 'Sign in'}
+      description={
+        needsSetup ? 'Create the administrator account. You need the setup token from the server configuration.' : 'Sign in to manage your AI co-host.'
+      }
+    >
+      <form onSubmit={submit} className="space-y-4 rounded-xl border border-line bg-panel p-6">
+        {needsSetup && (
+          <>
+            <TextField label="Setup token" name="setup_token" type="password" required autoComplete="off" />
+            <TextField label="Your name" name="display_name" required maxLength={100} />
+            <TextField label="Channel name" name="channel_name" required maxLength={100} hint="Your Twitch channel or brand name." />
+          </>
+        )}
+        <TextField label="Email" name="email" type="email" required autoComplete="email" />
+        <div>
           <TextField
             label="Password"
             name="password"
@@ -63,12 +112,19 @@ export default function Login() {
             autoComplete={needsSetup ? 'new-password' : 'current-password'}
             hint={needsSetup ? 'At least 12 characters.' : undefined}
           />
-          {error && <Notice tone="error">{error}</Notice>}
-          <Button type="submit" className="w-full" disabled={busy}>
-            {busy ? 'Please wait…' : needsSetup ? 'Create account' : 'Sign in'}
-          </Button>
-        </form>
-      </div>
-    </div>
+          {!needsSetup && (
+            <p className="mt-2 text-right">
+              <button type="button" onClick={() => show('forgot')} className={linkClass}>
+                Forgot password?
+              </button>
+            </p>
+          )}
+        </div>
+        {error && <Notice tone="error">{error}</Notice>}
+        <Button type="submit" className="w-full" disabled={busy}>
+          {busy ? 'Please wait…' : needsSetup ? 'Create account' : 'Sign in'}
+        </Button>
+      </form>
+    </AuthShell>
   )
 }

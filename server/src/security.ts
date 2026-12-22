@@ -59,3 +59,5 @@ export class RateLimiter {
 }
 
 export const loginLimiter = new RateLimiter(10, 15 * 60 * 1000)
+/** Reset emails per address, so nobody can flood someone's inbox. */
+export const resetEmailLimiter = new RateLimiter(5, 3600 * 1000)

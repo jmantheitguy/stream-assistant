@@ -5,6 +5,9 @@ import { drizzleAdapter } from '@better-auth/drizzle-adapter'
 import { betterAuth } from 'better-auth'
 import { config } from './config'
 import { db, schema } from './db'
+import { appUrl, message, sendEmail } from './email'
+
+const RESET_TTL_SECONDS = 3600
 
 export const auth = betterAuth({
   appName: 'Stream Assistant',
@@ -16,12 +19,38 @@ export const auth = betterAuth({
     provider: 'pg',
     schema: { user: schema.user, session: schema.session, account: schema.account, verification: schema.verification },
   }),
-  emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 12, maxPasswordLength: 200 },
+  emailAndPassword: {
+    enabled: true,
+    disableSignUp: true,
+    minPasswordLength: 12,
+    maxPasswordLength: 200,
+    resetPasswordTokenExpiresIn: RESET_TTL_SECONDS,
+    revokeSessionsOnPasswordReset: true,
+    // Not awaited, so the response takes the same time whether or not the email has an account.
+    sendResetPassword: async ({ user, token }) => {
+      void sendEmail(
+        message(
+          user.email,
+          'Reset your Stream Assistant password',
+          [`Hi ${user.name},`, 'Someone asked to reset the password for your Stream Assistant account. The link works once, for one hour.'],
+          { label: 'Choose a new password', url: appUrl(`/reset-password?token=${encodeURIComponent(token)}`) },
+          'If you did not ask for this, ignore this email. Your password stays the same.',
+        ),
+      )
+    },
+    onPasswordReset: async ({ user }) => {
+      await db.insert(schema.auditLogs).values({ action: 'auth.password_reset', actorUserId: user.id, details: {} })
+      void sendEmail(passwordChangedEmail(user))
+    },
+  },
   user: { additionalFields: { isPlatformAdmin: { type: 'boolean', defaultValue: false, input: false } } },
   session: { expiresIn: config.SESSION_TTL_HOURS * 3600 },
   // Sign-in, sign-out, and password changes go through /api/auth/login, /logout, and
   // /password, which add rate limits, audit entries, and the dashboard's response shape.
-  disabledPaths: ['/sign-in/email', '/sign-up/email', '/sign-out', '/change-password'],
+  // Password resets go through /api/auth/forgot-password and /reset-password for rate limits.
+  disabledPaths: ['/sign-in/email', '/sign-up/email', '/sign-out', '/change-password', '/request-password-reset', '/reset-password'],
+  // Reset tokens are stored as hashes, so a copy of the database holds no usable links.
+  verification: { storeIdentifier: 'hashed' },
   advanced: {
     useSecureCookies: config.COOKIE_SECURE,
     cookiePrefix: 'sa',
@@ -33,3 +62,12 @@ export const auth = betterAuth({
 })
 
 export type AuthSession = NonNullable<Awaited<ReturnType<typeof auth.api.getSession>>>
+
+/** Sent after any password change, so the owner notices one they did not make. */
+export const passwordChangedEmail = (user: { email: string; name: string }) =>
+  message(
+    user.email,
+    'Your Stream Assistant password was changed',
+    [`Hi ${user.name},`, 'The password for your Stream Assistant account was just changed, and other devices were signed out.'],
+    { label: 'Not you? Reset your password', url: appUrl('/forgot-password') },
+  )

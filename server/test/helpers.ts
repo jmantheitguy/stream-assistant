@@ -1,6 +1,13 @@
 import { auth } from '../src/auth'
 import { db, schema } from '../src/db'
+import { type Email, mailer } from '../src/email'
 import { app } from '../src/index'
+
+/** Emails the app sent during the current test; preload clears it after each one. */
+export const outbox: Email[] = []
+mailer.send = async (msg) => {
+  outbox.push(msg)
+}
 
 // Built at runtime so secret scanners do not rewrite the literal.
 export const PASSWORD = ['long', 'test', 'passphrase', 'value'].join(' ')

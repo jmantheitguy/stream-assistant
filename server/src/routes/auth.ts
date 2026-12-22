@@ -6,11 +6,12 @@ import { APIError } from 'better-auth'
 import { and, asc, count, eq, gt, isNull, sql } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
-import { auth } from '../auth'
+import { auth, passwordChangedEmail } from '../auth'
 import { config } from '../config'
 import { db, schema } from '../db'
+import { emailEnabled, sendEmail } from '../email'
 import { type AppEnv, HttpError, audit, clientIp, parseBody, requireAuth } from '../http'
-import { csrfFor, loginLimiter, safeEqual } from '../security'
+import { csrfFor, loginLimiter, resetEmailLimiter, safeEqual } from '../security'
 
 export const email = z
   .string()
@@ -32,6 +33,9 @@ const SetupBody = z.object({
 const LoginBody = z.object({ email, password: z.string().max(200) })
 
 const PasswordBody = z.object({ current_password: z.string().max(200), new_password: newPassword })
+
+const ForgotBody = z.object({ email })
+const ResetBody = z.object({ token: z.string().min(1).max(200), new_password: newPassword })
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -116,7 +120,7 @@ export async function signIn(c: Context<AppEnv>, emailAddress: string, password:
 export const authRoutes = new Hono<AppEnv>()
   .get('/setup-status', async (c) => {
     const [row] = await db.select({ n: count() }).from(schema.user)
-    return c.json({ needs_setup: row!.n === 0, setup_enabled: !!config.SETUP_TOKEN })
+    return c.json({ needs_setup: row!.n === 0, setup_enabled: !!config.SETUP_TOKEN, email_enabled: emailEnabled() })
   })
 
   .post('/setup', async (c) => {
@@ -182,8 +186,37 @@ export const authRoutes = new Hono<AppEnv>()
     }
     forwardCookies(c, result.headers)
     await audit(db, 'auth.password_changed', { actorUserId: user.id, tenantId: null, ip: clientIp(c) })
+    void sendEmail(passwordChangedEmail(user))
     return c.json(await me(user, result.response.token ?? session.token))
   })
+
+  .post('/forgot-password', async (c) => {
+    // Same answer whether or not the email has an account, so addresses cannot be probed.
+    const body = await parseBody(c, ForgotBody)
+    if (!emailEnabled()) throw new HttpError(503, 'Password reset by email is not set up on this server. Ask its administrator for a reset link.')
+    const ip = clientIp(c) ?? 'unknown'
+    if (!((await loginLimiter.allow(`reset:ip:${ip}`)) && (await resetEmailLimiter.allow(`reset:email:${body.email}`)))) {
+      throw new HttpError(429, 'Too many reset requests. Try again later.')
+    }
+    await auth.api.requestPasswordReset({ body: { email: body.email }, headers: c.req.raw.headers })
+    return c.json({ status: 'sent' })
+  })
+
+  .post('/reset-password', async (c) => {
+    const body = await parseBody(c, ResetBody)
+    if (!(await loginLimiter.allow(`reset:ip:${clientIp(c) ?? 'unknown'}`))) throw new HttpError(429, 'Too many attempts. Try again later.')
+    try {
+      // Signs out every device and emails a notice (see auth.ts).
+      await auth.api.resetPassword({ body: { token: body.token, newPassword: body.new_password }, headers: c.req.raw.headers })
+    } catch (err) {
+      if (err instanceof APIError) throw new HttpError(400, 'This reset link is invalid, was already used, or has expired. Request a new one.')
+      throw err
+    }
+    return c.json({ status: 'reset' })
+  })
+
+  // Better Auth's link-redirect endpoint; this dashboard links straight to its own page.
+  .get('/reset-password/:token', (c) => c.json({ detail: 'Not found' }, 404))
 
   .get('/me', requireAuth, async (c) => {
     const { user, session } = c.get('auth')

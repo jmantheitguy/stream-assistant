@@ -8,6 +8,7 @@ Last updated: 2026-12-22.
 
 - Server: Bun + Hono in TypeScript, Drizzle ORM with SQL migrations (run on deploy), JSON logs with secret redaction, health checks, and security headers. It replaced the earlier Python backend with the same API, so the dashboard did not change.
 - Authentication: Better Auth with email and password and public sign-up closed, a one-time setup token for the first admin, scrypt passwords, server-side revocable sessions, CSRF tokens, login and invite rate limits stored in Postgres (shared across instances), and tenant-scoped roles.
+- Email through Resend (off until `RESEND_API_KEY` and `EMAIL_FROM` are set): password reset links (one hour, single use, stored hashed, every device signed out after), emails for granted access and sign-up links, and a notice after any password change. Without email, invite links are copied from the Team page and `bun src/reset-link.ts <email>` prints a reset link.
 - Maintenance: a daily cleanup job removes expired sessions, verification tokens, Twitch OAuth states, old invites, and stale rate-limit rows.
 - Account and delegate access: password change from the Account page (signs out other devices). Any account can own one channel and help run others, switching from a channel menu. Owners grant access by email as Manager (edits personality, AI, budget, playground) or Moderator (read-only); an email without an account gets a sign-up link only it can use. Delegates can leave; owners can change roles or remove access.
 - The server's own `OPENAI_API_KEY` only pays for channels a platform admin owns. Other channels must save their own key.
@@ -27,9 +28,10 @@ Last updated: 2026-12-22.
 ## In progress / next
 
 1. Deploy to Railway: a new project with an app service and Postgres. **Waiting on approval.**
-2. Set `OPENAI_API_KEY` (or save a key in the dashboard) and run a live reply to confirm caching parameters and usage parsing against the real API.
-3. Register a Twitch application and set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, then connect both accounts.
-4. Phase 3: EventSub chat over WebSocket, replies through the bot account, cooldowns, ignored users, and stream context.
+2. Create a Resend account, verify a sending domain, and set `RESEND_API_KEY` and `EMAIL_FROM`. Then send a real reset email to confirm delivery.
+3. Set `OPENAI_API_KEY` (or save a key in the dashboard) and run a live reply to confirm caching parameters and usage parsing against the real API.
+4. Register a Twitch application and set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, then connect both accounts.
+5. Phase 3: EventSub chat over WebSocket, replies through the bot account, cooldowns, ignored users, and stream context.
 
 ## Known issues
 
@@ -41,7 +43,7 @@ Last updated: 2026-12-22.
 
 ## Test results
 
-- Server: 39 tests pass with `bun test` against Postgres 17. They cover cost math for each provider's usage format, concurrent budget reservations (verified to fail without the row lock), the chat cutoff, alert thresholds, retries and billing of failed attempts, prompt-injection separation, prohibited phrases, tenant isolation, roles, CSRF, session revocation, the Twitch OAuth state, scope, and encryption rules, login rate limiting, the closed Better Auth sign-up endpoint, password changes, delegate grants by email, role permissions, leaving and removal, channel creation, the platform-key limit, and the cleanup job.
+- Server: 46 tests pass with `bun test` against Postgres 17. They cover cost math for each provider's usage format, concurrent budget reservations (verified to fail without the row lock), the chat cutoff, alert thresholds, retries and billing of failed attempts, prompt-injection separation, prohibited phrases, tenant isolation, roles, CSRF, session revocation, the Twitch OAuth state, scope, and encryption rules, login rate limiting, the closed Better Auth sign-up endpoint, password changes, delegate grants by email, role permissions, leaving and removal, channel creation, the platform-key limit, the cleanup job, and password reset and access emails (single use, hashed tokens, no account probing, escaped names, rate limits, and the copy-link fallback).
 - Lint and types: `tsc` and oxlint are clean.
 - Dependencies: no known vulnerabilities found by bun audit or npm audit.
 - Container: builds, migrates a fresh database on boot, and serves the dashboard and API.

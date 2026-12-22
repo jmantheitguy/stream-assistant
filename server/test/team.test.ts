@@ -34,7 +34,7 @@ test("Better Auth's own change-password endpoint is closed", async () => {
 async function grant(s: Client, emailAddress: string, role: 'manager' | 'moderator') {
   const r = await s.send('POST', s.path('/delegates'), { email: emailAddress, role })
   expect(r.status).toBe(201)
-  return (await r.json()) as { status: 'granted' | 'pending'; url?: string }
+  return (await r.json()) as { status: 'granted' | 'pending'; url?: string; emailed?: boolean }
 }
 
 const tokenOf = (url: string) => url.split('/invite/')[1]!
@@ -44,7 +44,7 @@ const tenants = (me: { memberships: { tenant_id: string; role: string }[] }) => 
 test('granting an existing account gives access at once, next to its own channel', async () => {
   const s = await setupStreamer()
   const ownChannel = await makeUser('ally@example.com', 'streamer')
-  expect(await grant(s, 'Ally@Example.com', 'manager')).toEqual({ status: 'granted' })
+  expect(await grant(s, 'Ally@Example.com', 'manager')).toEqual({ status: 'granted', emailed: true })
   const ally = await signIn('ally@example.com')
   expect(tenants(await ally.getJson('/api/auth/me'))).toEqual([
     [ownChannel, 'streamer'],

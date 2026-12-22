@@ -11,6 +11,7 @@ import NewChannelPage from './pages/NewChannel'
 import Overview from './pages/Overview'
 import PersonalityPage from './pages/Personality'
 import Playground from './pages/Playground'
+import ResetPasswordPage from './pages/ResetPassword'
 import TeamPage from './pages/Team'
 import TwitchPage from './pages/Twitch'
 import Usage from './pages/Usage'
@@ -27,6 +28,9 @@ export default function App() {
   if (loading) return <div className="grid h-full place-items-center text-sm text-muted">Loading…</div>
   // Invite links work signed in or out; the page handles both.
   if (pathname.startsWith('/invite/')) return <InvitePage token={decodeURIComponent(pathname.slice('/invite/'.length))} />
+  // Password reset pages work signed in or out, too.
+  if (pathname === '/reset-password') return <ResetPasswordPage token={new URLSearchParams(window.location.search).get('token') ?? ''} />
+  if (pathname === '/forgot-password') return <Login forgot />
   if (!me) return <Login />
   // An account with no channels yet starts by creating its own.
   if (!me.memberships.length) return <NewChannelPage />

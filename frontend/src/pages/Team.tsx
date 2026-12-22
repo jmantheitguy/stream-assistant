@@ -20,7 +20,8 @@ interface Pending {
   expires_at: string
 }
 
-type Granted = { status: 'granted'; email: string } | { status: 'pending'; email: string; url: string; expires_at: string }
+type GrantResult = { emailed: boolean } & ({ status: 'granted' } | { status: 'pending'; url: string; expires_at: string })
+type Granted = GrantResult & { email: string }
 
 const ROLE_HELP: Record<'manager' | 'moderator', string> = {
   manager: 'Can change the personality, AI and budget settings, use the playground, and see the activity log.',
@@ -104,7 +105,7 @@ export default function TeamPage() {
     setBusy(true)
     setGranted(null)
     await run(async () => {
-      const result = await api<{ status: 'granted' } | { status: 'pending'; url: string; expires_at: string }>('POST', path('/delegates'), { email, role })
+      const result = await api<GrantResult>('POST', path('/delegates'), { email, role })
       setGranted({ ...result, email })
       formEl.reset()
     })
@@ -133,14 +134,19 @@ export default function TeamPage() {
           <p className="mt-2 text-xs text-muted">{ROLE_HELP[role]}</p>
           {error && <div className="mt-4"><Notice tone="error">{error}</Notice></div>}
           {granted?.status === 'granted' && (
-            <div className="mt-4"><Notice tone="success">{granted.email} now has access. The channel shows up in their channel menu.</Notice></div>
+            <div className="mt-4"><Notice tone="success">
+              {granted.email} now has access. The channel shows up in their channel menu{granted.emailed ? ', and we emailed them to let them know' : ''}.
+            </Notice></div>
           )}
           {granted?.status === 'pending' && (
             <div className="mt-4 space-y-3 rounded-lg border border-line bg-panel-2/60 p-4">
               <p className="text-[13px]">
-                <span className="font-medium">No account uses {granted.email} yet.</span>{' '}
+                <span className="font-medium">
+                  {granted.emailed ? `We emailed a sign-up link to ${granted.email}.` : `No account uses ${granted.email} yet.`}
+                </span>{' '}
                 <span className="text-muted">
-                  Send them this sign-up link. Only that email can use it, and it expires on {day(granted.expires_at)}. It won’t be shown again.
+                  {granted.emailed ? 'If it doesn’t arrive, send them this copy. ' : 'Send them this sign-up link. '}
+                  Only that email can use it, and it expires on {day(granted.expires_at)}. It won’t be shown again.
                 </span>
               </p>
               <CopyLink url={granted.url} />

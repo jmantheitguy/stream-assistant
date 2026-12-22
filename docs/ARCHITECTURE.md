@@ -82,8 +82,9 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 | `GET /health/live`, `GET /health/ready` | public | Liveness, and readiness including the database. |
 | `GET /auth/setup-status`, `POST /auth/setup` | public, setup token | Create the first admin and channel, once. |
 | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | public / signed in | Sessions; `me` returns the CSRF token and memberships. Other `/auth/*` paths are Better Auth's, such as `get-session`. |
-| `POST /auth/password` | signed in | Change password; needs the current one and signs out other devices. |
-| `GET /tenants/{id}/members`, `POST .../delegates`, `DELETE .../delegates/pending/{id}`, `PATCH|DELETE .../members/{user}` | owner | Who has access; grant by email (immediate for existing accounts, else a sign-up link); change roles; remove. |
+| `POST /auth/password` | signed in | Change password; needs the current one, signs out other devices, and emails a notice. |
+| `POST /auth/forgot-password`, `POST /auth/reset-password` | public | Email a one-hour, single-use reset link (same answer for unknown emails; 5 per address per hour), then set the new password and sign out every device. Tokens are stored hashed. Off without `RESEND_API_KEY`; `bun src/reset-link.ts <email>` prints a link instead. |
+| `GET /tenants/{id}/members`, `POST .../delegates`, `DELETE .../delegates/pending/{id}`, `PATCH|DELETE .../members/{user}` | owner | Who has access; grant by email (immediate for existing accounts, else a sign-up link; both emailed when email is on); change roles; remove. |
 | `POST /tenants/{id}/leave` | manager, moderator | Give up your own access. |
 | `POST /channels` | signed in | Create the channel you own (one per account). |
 | `GET /invites/{token}`, `POST .../accept`, `POST .../accept-new` | public / signed in | Sign-up link: create the account for the invited email, or join with it. |
