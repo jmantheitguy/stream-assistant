@@ -7,7 +7,7 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM oven/bun:1.4-slim AS app
+FROM oven/bun:1.5-slim AS app
 ENV NODE_ENV=production
 WORKDIR /app
 COPY server/package.json server/bun.lock ./
