@@ -12,20 +12,20 @@ os.environ["TWITCH_CLIENT_ID"] = "test-client"
 os.environ["TWITCH_CLIENT_SECRET"] = "test-secret"
 os.environ["COOKIE_SECURE"] = "false"
 
-import asyncio  # noqa: E402
-from collections.abc import AsyncIterator  # noqa: E402
-from dataclasses import dataclass  # noqa: E402
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 
-import httpx  # noqa: E402
-import pytest  # noqa: E402
-from alembic import command  # noqa: E402
-from alembic.config import Config  # noqa: E402
-from sqlalchemy import text  # noqa: E402
+import httpx
+import pytest
+from alembic.config import Config
+from sqlalchemy import text
 
-from app.db import SessionLocal, engine  # noqa: E402
-from app.main import app  # noqa: E402
-from app.models import Membership, Role, Tenant, User  # noqa: E402
-from app.security import hash_password, login_limiter  # noqa: E402
+from alembic import command
+from app.db import SessionLocal, engine
+from app.main import app
+from app.models import Membership, Role, Tenant, User
+from app.security import hash_password, login_limiter
 
 PASSWORD = " ".join(["long", "test", "passphrase", "value"])
 
