@@ -7,7 +7,7 @@ import { ProviderError } from '../ai/base'
 import { PriceMissing, getPrice } from '../ai/pricing'
 import { PROVIDERS, enabledProviders, getProvider, resolveApiKey } from '../ai/registry'
 import { db, schema } from '../db'
-import { type AppEnv, HttpError, audit, clientIp, anyMember, editors, ownerOnly, parseBody } from '../http'
+import { type AppEnv, HttpError, audit, clientIp, allowedTo, anyAllowed, anyMember, parseBody } from '../http'
 import { encryptSecret } from '../security'
 
 const text = (max = 4000) => z.string().max(max).default('')
@@ -115,7 +115,7 @@ export const settingsRoutes = new Hono<AppEnv>()
     return c.json(personalityOut(p))
   })
 
-  .put('/personality', editors, async (c) => {
+  .put('/personality', allowedTo('personality'), async (c) => {
     const body = await parseBody(c, PersonalityBody)
     const { tenantId } = c.get('access')
     const row = await db.transaction(async (tx) => {
@@ -147,12 +147,12 @@ export const settingsRoutes = new Hono<AppEnv>()
     return c.json(personalityOut(row))
   })
 
-  .get('/ai-settings', editors, async (c) => {
+  .get('/ai-settings', anyAllowed('ai_budget', 'api_keys'), async (c) => {
     const row = await one(db.select().from(schema.aiSettings).where(eq(schema.aiSettings.tenantId, c.get('access').tenantId)))
     return c.json(aiOut(row))
   })
 
-  .put('/ai-settings', editors, async (c) => {
+  .put('/ai-settings', allowedTo('ai_budget'), async (c) => {
     const body = await parseBody(c, AISettingsBody)
     const { tenantId } = c.get('access')
     const pairs: [string, string][] = [[body.provider, body.model]]
@@ -194,7 +194,7 @@ export const settingsRoutes = new Hono<AppEnv>()
     return c.json(aiOut(row))
   })
 
-  .post('/ai-settings/test', editors, async (c) => {
+  .post('/ai-settings/test', anyAllowed('ai_budget', 'api_keys'), async (c) => {
     // Checks that the configured key can use the configured model, without generating text.
     const { tenantId } = c.get('access')
     const settings = await one(db.select().from(schema.aiSettings).where(eq(schema.aiSettings.tenantId, tenantId)))
@@ -216,7 +216,7 @@ export const settingsRoutes = new Hono<AppEnv>()
     return c.json(budgetOut(row))
   })
 
-  .put('/budget', editors, async (c) => {
+  .put('/budget', allowedTo('ai_budget'), async (c) => {
     const body = await parseBody(c, BudgetBody)
     const { tenantId } = c.get('access')
     const row = await db.transaction(async (tx) => {
@@ -242,7 +242,7 @@ export const settingsRoutes = new Hono<AppEnv>()
     return c.json(budgetOut(row))
   })
 
-  .get('/credentials', editors, async (c) => {
+  .get('/credentials', anyAllowed('ai_budget', 'api_keys'), async (c) => {
     const { tenantId } = c.get('access')
     const stored = new Map(
       (await db.select().from(schema.providerCredentials).where(eq(schema.providerCredentials.tenantId, tenantId))).map((r) => [
@@ -262,7 +262,7 @@ export const settingsRoutes = new Hono<AppEnv>()
     return c.json(out)
   })
 
-  .put('/credentials/:provider', ownerOnly, async (c) => {
+  .put('/credentials/:provider', allowedTo('api_keys'), async (c) => {
     const provider = c.req.param('provider')
     if (!enabledProviders().has(provider)) throw new HttpError(404, 'Provider is not enabled')
     const body = await parseBody(c, CredentialBody)
@@ -297,7 +297,7 @@ export const settingsRoutes = new Hono<AppEnv>()
     return c.json({ provider, source: 'tenant', key_hint: key.slice(-4) })
   })
 
-  .delete('/credentials/:provider', ownerOnly, async (c) => {
+  .delete('/credentials/:provider', allowedTo('api_keys'), async (c) => {
     const provider = c.req.param('provider')
     const { tenantId } = c.get('access')
     await db.transaction(async (tx) => {

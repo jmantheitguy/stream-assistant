@@ -2,6 +2,7 @@
 // The first four tables belong to Better Auth (https://www.better-auth.com/docs/concepts/database).
 
 import { sql } from 'drizzle-orm'
+import { type ChatAccess, DEFAULT_CHAT_ACCESS, type Permission } from '../permissions'
 import {
   bigserial,
   boolean,
@@ -107,6 +108,23 @@ const tenantFk = () =>
     .notNull()
     .references(() => tenants.id, { onDelete: 'cascade' })
 
+/**
+ * A channel's own role: dashboard permissions for the members who hold it, and Twitch
+ * usernames who may use the chat commands the role is allowed.
+ */
+export const teamRoles = pgTable(
+  'team_roles',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantFk(),
+    name: varchar('name', { length: 40 }).notNull(),
+    permissions: jsonb('permissions').$type<Permission[]>().notNull().default([]),
+    twitchLogins: jsonb('twitch_logins').$type<string[]>().notNull().default([]),
+    createdAt: created(),
+  },
+  (t) => [unique().on(t.tenantId, t.name)],
+)
+
 export const memberships = pgTable(
   'memberships',
   {
@@ -115,6 +133,9 @@ export const memberships = pgTable(
       .references(() => user.id, { onDelete: 'cascade' }),
     tenantId: tenantFk(),
     role: roleEnum('role').notNull(),
+    // What a delegate may change (see permissions.ts), unless a custom role sets it. Owners can do everything.
+    permissions: jsonb('permissions').$type<Permission[]>().notNull().default([]),
+    teamRoleId: uuid('team_role_id').references(() => teamRoles.id, { onDelete: 'set null' }),
     createdAt: created(),
   },
   (t) => [
@@ -183,8 +204,8 @@ export const chatSettings = pgTable('chat_settings', {
     .notNull()
     .default(['nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot', 'wizebot', 'soundalerts', 'sery_bot']),
   pausedUntil: ts('paused_until'),
-  // Whether moderators, not only the streamer, may change the title and category through the bot.
-  modsCanEditStream: boolean('mods_can_edit_stream').notNull().default(true),
+  // Who in chat the bot answers, and who may use each command (see permissions.ts).
+  access: jsonb('access').$type<ChatAccess>().notNull().default(DEFAULT_CHAT_ACCESS),
   updatedAt: ts('updated_at').notNull().defaultNow(),
 })
 
@@ -334,6 +355,8 @@ export const invites = pgTable(
     email: text('email').notNull(),
     tokenHash: bytea('token_hash').notNull().unique(),
     role: roleEnum('role').notNull(),
+    permissions: jsonb('permissions').$type<Permission[]>().notNull().default([]),
+    teamRoleId: uuid('team_role_id').references(() => teamRoles.id, { onDelete: 'set null' }),
     createdBy: text('created_by').references(() => user.id, { onDelete: 'set null' }),
     expiresAt: ts('expires_at').notNull(),
     acceptedBy: text('accepted_by').references(() => user.id, { onDelete: 'set null' }),

@@ -74,6 +74,26 @@ export type Role = 'streamer' | 'manager' | 'moderator'
 
 export const roleLabel: Record<Role, string> = { streamer: 'Owner', manager: 'Manager', moderator: 'Moderator' }
 
+/** Dashboard areas a delegate can be allowed to change. Mirrors server/src/permissions.ts. */
+export const PERMISSIONS = ['personality', 'ai_budget', 'playground', 'live_chat', 'activity', 'api_keys', 'twitch'] as const
+export type Permission = (typeof PERMISSIONS)[number]
+
+export const permissionLabel: Record<Permission, { name: string; help: string }> = {
+  personality: { name: 'Personality', help: 'Change how the co-host talks' },
+  ai_budget: { name: 'AI & budget', help: 'Pick models and set spending limits' },
+  playground: { name: 'Chat playground', help: 'Send test messages' },
+  live_chat: { name: 'Live chat', help: 'Turn replies on, pause them, and set command rules' },
+  activity: { name: 'Activity log', help: 'See who changed what' },
+  api_keys: { name: 'API keys', help: 'Add and remove AI provider keys' },
+  twitch: { name: 'Twitch', help: 'Connect and disconnect Twitch accounts' },
+}
+
+/** Starting points on the Team page. Mirrors PRESETS on the server. */
+export const PRESETS: Record<'manager' | 'moderator', Permission[]> = {
+  manager: ['personality', 'ai_budget', 'playground', 'live_chat', 'activity'],
+  moderator: [],
+}
+
 export interface Me {
   id: string
   email: string
@@ -81,7 +101,8 @@ export interface Me {
   is_platform_admin: boolean
   csrf_token: string
   twitch_linked_at: string | null
-  memberships: { tenant_id: string; tenant_name: string; role: Role }[]
+  /** permissions: what this account may change; owners get all. team_role: custom role name. */
+  memberships: { tenant_id: string; tenant_name: string; role: Role; permissions: Permission[]; team_role: string | null }[]
 }
 
 export interface ChatSettings {
@@ -91,7 +112,29 @@ export interface ChatSettings {
   cooldown_seconds: number
   user_cooldown_seconds: number
   ignored_users: string[]
-  mods_can_edit_stream: boolean
+  access: ChatAccess
+}
+
+/** Twitch audiences, narrowest first. Each includes the narrower ones. */
+export const LEVELS = ['broadcaster', 'moderator', 'vip', 'subscriber', 'everyone'] as const
+export type Level = (typeof LEVELS)[number]
+export const COMMANDS = ['replies', 'title', 'category', 'clip'] as const
+export type Command = (typeof COMMANDS)[number]
+export interface ChatRule {
+  level: Level
+  roles: string[]
+}
+export interface ChatAccess {
+  groups: { id: string; name: string; rule: ChatRule }[]
+  commands: Record<Command, { group: string | null; rule: ChatRule }>
+}
+
+export interface TeamRole {
+  id: string
+  name: string
+  permissions: Permission[]
+  twitch_logins: string[]
+  members: number
 }
 
 export interface StreamInfo {
@@ -110,6 +153,7 @@ export interface ChatStatus {
   bot_login: string | null
   channel_login: string | null
   settings: ChatSettings
+  roles: { id: string; name: string }[]
   stream: StreamInfo | null
   can_edit_stream: boolean
 }

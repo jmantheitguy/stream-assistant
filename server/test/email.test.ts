@@ -66,13 +66,13 @@ test('changing the password emails a notice', async () => {
 test('a pending grant emails the sign-up link, with names escaped', async () => {
   const s = await setupStreamer()
   await db.update(schema.tenants).set({ name: '<b>Owner & co</b>' }).where(eq(schema.tenants.id, s.tenantId))
-  const r = await s.send('POST', s.path('/delegates'), { email: 'newmod@example.com', role: 'moderator' })
+  const r = await s.send('POST', s.path('/delegates'), { email: 'newmod@example.com', permissions: [] })
   const body = (await r.json()) as { url: string; emailed: boolean }
   expect(body.emailed).toBe(true)
   const [mail] = outbox
   expect(mail!.to).toBe('newmod@example.com')
   expect(mail!.text).toContain(body.url)
-  expect(mail!.text).toContain('Owner gave you Moderator access to <b>Owner & co</b>')
+  expect(mail!.text).toContain('Owner gave you access to <b>Owner & co</b> on Stream Assistant. You can see how')
   expect(mail!.html).toContain('&lt;b&gt;Owner &amp; co&lt;/b&gt;')
   expect(mail!.html).not.toContain('<b>Owner')
 })
@@ -84,7 +84,7 @@ test('without a Resend key, reset is unavailable and grants fall back to the cop
   try {
     expect(await new Client().getJson('/api/auth/setup-status')).toMatchObject({ email_enabled: false })
     expect((await new Client().request('POST', '/api/auth/forgot-password', { email: 'owner@example.com' })).status).toBe(503)
-    const r = await s.send('POST', s.path('/delegates'), { email: 'newmod@example.com', role: 'moderator' })
+    const r = await s.send('POST', s.path('/delegates'), { email: 'newmod@example.com', permissions: [] })
     expect(await r.json()).toMatchObject({ status: 'pending', emailed: false, url: expect.stringContaining('/invite/') })
     expect(outbox).toEqual([])
   } finally {

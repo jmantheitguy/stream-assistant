@@ -1,11 +1,12 @@
 // Live Twitch chat: the on/off switch, engagement settings, status, and recent messages.
 
-import { and, desc, eq, isNotNull, or } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, or } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { config } from '../config'
 import { db, schema } from '../db'
-import { type AppEnv, audit, anyMember, clientIp, editors, parseBody } from '../http'
+import { ChatAccessBody, referencedRoles } from '../permissions'
+import { type AppEnv, HttpError, allowedTo, anyMember, audit, clientIp, parseBody } from '../http'
 import { chatBots } from '../twitch/chatbot'
 import * as oauth from '../twitch/oauth'
 import { streamInfo } from '../twitch/stream'
@@ -25,7 +26,7 @@ const SettingsBody = z.object({
   cooldown_seconds: z.number().int().min(5).max(3600),
   user_cooldown_seconds: z.number().int().min(0).max(3600),
   ignored_users: z.array(login).max(200),
-  mods_can_edit_stream: z.boolean(),
+  access: ChatAccessBody,
 })
 const PauseBody = z.object({ minutes: z.number().int().min(1).max(24 * 60) })
 
@@ -53,6 +54,11 @@ async function status(tenantId: string) {
     paused_until: pausedUntil,
     bot_login: bot?.login ?? null,
     channel_login: broadcaster?.login ?? null,
+    // Custom roles, so people with live chat access can pick them in command rules.
+    roles: await db
+      .select({ id: schema.teamRoles.id, name: schema.teamRoles.name })
+      .from(schema.teamRoles)
+      .where(eq(schema.teamRoles.tenantId, tenantId)),
     settings: {
       enabled: settings!.enabled,
       reply_to_mentions: settings!.replyToMentions,
@@ -60,7 +66,7 @@ async function status(tenantId: string) {
       cooldown_seconds: settings!.cooldownSeconds,
       user_cooldown_seconds: settings!.userCooldownSeconds,
       ignored_users: settings!.ignoredUsers,
-      mods_can_edit_stream: settings!.modsCanEditStream,
+      access: settings!.access,
     },
     // What the bot knows about the stream, when the channel account is connected.
     stream: state === 'unavailable' || state === 'needs_accounts' ? null : await streamInfo(tenantId),
@@ -73,9 +79,17 @@ async function status(tenantId: string) {
 export const chatRoutes = new Hono<AppEnv>()
   .get('/', anyMember, async (c) => c.json(await status(c.get('access').tenantId)))
 
-  .put('/', editors, async (c) => {
+  .put('/', allowedTo('live_chat'), async (c) => {
     const body = await parseBody(c, SettingsBody)
     const { tenantId } = c.get('access')
+    const roleIds = [...referencedRoles(body.access)]
+    if (roleIds.length) {
+      const found = await db
+        .select({ id: schema.teamRoles.id })
+        .from(schema.teamRoles)
+        .where(and(eq(schema.teamRoles.tenantId, tenantId), inArray(schema.teamRoles.id, roleIds)))
+      if (found.length !== roleIds.length) throw new HttpError(422, 'A role in these rules no longer exists. Reload the page.')
+    }
     await db.transaction(async (tx) => {
       const [before] = await tx.select({ enabled: s.enabled }).from(s).where(eq(s.tenantId, tenantId))
       await tx
@@ -87,7 +101,7 @@ export const chatRoutes = new Hono<AppEnv>()
           cooldownSeconds: body.cooldown_seconds,
           userCooldownSeconds: body.user_cooldown_seconds,
           ignoredUsers: [...new Set(body.ignored_users)],
-          modsCanEditStream: body.mods_can_edit_stream,
+          access: body.access,
           // Turning replies on again ends a pause.
           ...(body.enabled && !before!.enabled ? { pausedUntil: null } : {}),
           updatedAt: new Date(),
@@ -100,7 +114,7 @@ export const chatRoutes = new Hono<AppEnv>()
     return c.json(await status(tenantId))
   })
 
-  .post('/pause', editors, async (c) => {
+  .post('/pause', allowedTo('live_chat'), async (c) => {
     const { minutes } = await parseBody(c, PauseBody)
     const { tenantId } = c.get('access')
     await db.transaction(async (tx) => {
@@ -110,7 +124,7 @@ export const chatRoutes = new Hono<AppEnv>()
     return c.json(await status(tenantId))
   })
 
-  .post('/resume', editors, async (c) => {
+  .post('/resume', allowedTo('live_chat'), async (c) => {
     const { tenantId } = c.get('access')
     await db.transaction(async (tx) => {
       await tx.update(s).set({ pausedUntil: null }).where(eq(s.tenantId, tenantId))

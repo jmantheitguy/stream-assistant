@@ -66,7 +66,8 @@ export default function AISettingsPage() {
   const [saveMsg, setSaveMsg] = useState<string | undefined>()
   const [newKey, setNewKey] = useState('')
   const [busy, setBusy] = useState(false)
-  const { isOwner } = useAuth()
+  const { can } = useAuth()
+  const canTune = can('ai_budget')
   const [saving, setSaving] = useState(false)
 
   const loadCreds = useCallback(() => api<Credential[]>('GET', path('/credentials')).then(setCreds), [path])
@@ -171,8 +172,8 @@ export default function AISettingsPage() {
             )
           }
         >
-          {!isOwner ? (
-            <p className="text-[13px] text-muted">Only the channel owner can add or change the API key.</p>
+          {!can('api_keys') ? (
+            <p className="text-[13px] text-muted">You don’t have permission to add or change API keys.</p>
           ) : (
           <>
           <form onSubmit={saveKey} className="flex flex-col gap-3 sm:flex-row sm:items-end">
@@ -194,6 +195,10 @@ export default function AISettingsPage() {
           )}
         </Card>
 
+        {!canTune && (
+          <div className="lg:col-span-5"><Notice tone="info">You can see these settings but not change them. The channel owner can give you AI & budget access.</Notice></div>
+        )}
+        <fieldset disabled={!canTune} className="contents">
         <Card title="Model" description="Which AI answers your chat." className="lg:col-span-3">
           <div className="grid gap-4 sm:grid-cols-2">
             <SelectField label="Provider" hint={`${enabled.length} enabled on this server`} value={ai.provider} onChange={(e) => setAI({ ...ai, provider: e.target.value, model: modelsFor(e.target.value)[0]?.model ?? '' })}>
@@ -249,14 +254,15 @@ export default function AISettingsPage() {
             <p>Your own commands keep working until the monthly limit itself.</p>
           </div>
         </Card>
+        </fieldset>
       </div>
-      <SaveBar
+      {canTune && <SaveBar
         dirty={aiDirty || budgetDirty}
         saving={saving}
         onSave={saveAll}
         onReset={() => (setAI(aiSaved), setBudget(budgetSaved), setSaveMsg(undefined))}
         message={aiDirty || budgetDirty ? undefined : saveMsg}
-      />
+      />}
     </>
   )
 }

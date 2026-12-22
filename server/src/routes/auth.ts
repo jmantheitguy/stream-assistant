@@ -10,7 +10,8 @@ import { auth, passwordChangedEmail, twitchLoginEnabled } from '../auth'
 import { config } from '../config'
 import { db, schema } from '../db'
 import { emailEnabled, sendEmail } from '../email'
-import { type AppEnv, HttpError, audit, clientIp, parseBody, requireAuth } from '../http'
+import { PERMISSIONS } from '../permissions'
+import { type AppEnv, HttpError, audit, clientIp, effectivePermissions, parseBody, requireAuth } from '../http'
 import { csrfFor, loginLimiter, resetEmailLimiter, safeEqual } from '../security'
 
 export const email = z
@@ -77,11 +78,11 @@ export async function claimGrants(tx: Tx | typeof db, userId: string, emailAddre
   for (const grant of pending) {
     const joined = await tx
       .insert(schema.memberships)
-      .values({ userId, tenantId: grant.tenantId, role: grant.role })
+      .values({ userId, tenantId: grant.tenantId, role: grant.role, permissions: grant.permissions, teamRoleId: grant.teamRoleId })
       .onConflictDoNothing()
       .returning({ tenantId: schema.memberships.tenantId })
     await tx.update(i).set({ acceptedBy: userId, acceptedAt: new Date() }).where(eq(i.id, grant.id))
-    if (joined.length) await audit(tx, 'member.joined', { actorUserId: userId, tenantId: grant.tenantId, ip, details: { role: grant.role } })
+    if (joined.length) await audit(tx, 'member.joined', { actorUserId: userId, tenantId: grant.tenantId, ip, details: { permissions: grant.permissions } })
   }
 }
 
@@ -92,9 +93,16 @@ const forwardCookies = (c: Context<AppEnv>, headers: Headers) => {
 
 export async function me(user: { id: string; email: string; name: string; isPlatformAdmin?: boolean | null }, sessionToken: string) {
   const rows = await db
-    .select({ tenant_id: schema.memberships.tenantId, tenant_name: schema.tenants.name, role: schema.memberships.role })
+    .select({
+      tenant_id: schema.memberships.tenantId,
+      tenant_name: schema.tenants.name,
+      role: schema.memberships.role,
+      team_role: schema.teamRoles.name,
+      permissions: effectivePermissions,
+    })
     .from(schema.memberships)
     .innerJoin(schema.tenants, eq(schema.tenants.id, schema.memberships.tenantId))
+    .leftJoin(schema.teamRoles, eq(schema.teamRoles.id, schema.memberships.teamRoleId))
     .where(eq(schema.memberships.userId, user.id))
     .orderBy(asc(schema.memberships.createdAt))
   const [twitch] = await db
@@ -108,7 +116,8 @@ export async function me(user: { id: string; email: string; name: string; isPlat
     is_platform_admin: !!user.isPlatformAdmin,
     csrf_token: csrfFor(sessionToken),
     twitch_linked_at: twitch?.linked_at ?? null,
-    memberships: rows,
+    // Owners hold every permission; the dashboard shows and hides controls from this list.
+    memberships: rows.map((r) => ({ ...r, permissions: r.role === 'streamer' ? [...PERMISSIONS] : r.permissions })),
   }
 }
 

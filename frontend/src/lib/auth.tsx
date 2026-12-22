@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { api, ApiError, setCsrfToken, type Me, type Role } from './api'
+import { api, ApiError, setCsrfToken, type Me, type Permission, type Role } from './api'
 
 type Membership = Me['memberships'][number]
 
@@ -12,9 +12,9 @@ interface AuthState {
   channel: Membership | null
   tenantId: string | null
   role: Role | null
-  /** Owner and managers change settings; moderators only read. */
-  canEdit: boolean
-  /** Only the owner handles API keys, Twitch connections, and who has access. */
+  /** Whether this account may change an area. Everyone with access can read. */
+  can: (permission: Permission) => boolean
+  /** Only the owner manages who has access and can transfer the channel. */
   isOwner: boolean
   ownsChannel: boolean
   switchChannel: (tenantId: string) => void
@@ -67,7 +67,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     channel,
     tenantId: channel?.tenant_id ?? null,
     role,
-    canEdit: role === 'streamer' || role === 'manager',
+    can: (p) => !!channel?.permissions.includes(p),
     isOwner: role === 'streamer',
     ownsChannel: !!owned,
     switchChannel,

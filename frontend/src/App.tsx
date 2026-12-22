@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router'
 import Layout from './components/Layout'
+import type { Permission } from './lib/api'
 import { useAuth } from './lib/auth'
 import AccountPage from './pages/Account'
 import Activity from './pages/Activity'
@@ -16,10 +17,10 @@ import TeamPage from './pages/Team'
 import TwitchPage from './pages/Twitch'
 import Usage from './pages/Usage'
 
-/** Pages a role cannot use send it to the overview instead. */
-function Allow({ when, children }: { when: 'edit' | 'owner'; children: ReactNode }) {
-  const { canEdit, isOwner } = useAuth()
-  return (when === 'owner' ? isOwner : canEdit) ? children : <Navigate to="/" replace />
+/** Pages someone has no permission for send them to the overview instead. */
+function Allow({ when, children }: { when: Permission[] | 'owner'; children: ReactNode }) {
+  const { can, isOwner } = useAuth()
+  return (when === 'owner' ? isOwner : when.some(can)) ? children : <Navigate to="/" replace />
 }
 
 export default function App() {
@@ -39,12 +40,12 @@ export default function App() {
       <Route element={<Layout />}>
         <Route index element={<Overview />} />
         <Route path="personality" element={<PersonalityPage />} />
-        <Route path="playground" element={<Allow when="edit"><Playground /></Allow>} />
+        <Route path="playground" element={<Allow when={['playground']}><Playground /></Allow>} />
         <Route path="usage" element={<Usage />} />
         <Route path="twitch" element={<TwitchPage />} />
-        <Route path="ai" element={<Allow when="edit"><AISettingsPage /></Allow>} />
+        <Route path="ai" element={<Allow when={['ai_budget', 'api_keys']}><AISettingsPage /></Allow>} />
         <Route path="team" element={<Allow when="owner"><TeamPage /></Allow>} />
-        <Route path="activity" element={<Allow when="edit"><Activity /></Allow>} />
+        <Route path="activity" element={<Allow when={['activity']}><Activity /></Allow>} />
         <Route path="account" element={<AccountPage />} />
         <Route path="new-channel" element={<NewChannelPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

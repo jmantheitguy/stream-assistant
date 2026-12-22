@@ -182,7 +182,7 @@ export default function AccountPage() {
             {me.memberships.map((m) => (
               <li key={m.tenant_id} className="flex min-h-14 items-center gap-4 px-5 py-3">
                 <p className="min-w-0 flex-1 truncate text-[13px] font-medium">{m.tenant_name}</p>
-                <Badge tone={m.role === 'streamer' ? 'accent' : 'neutral'}>{roleLabel[m.role]}</Badge>
+                <Badge tone={m.role === 'streamer' ? 'accent' : 'neutral'}>{m.team_role ?? roleLabel[m.role]}</Badge>
                 <div className="flex w-36 justify-end">
                   {m.role !== 'streamer' &&
                     (leaving === m.tenant_id ? (

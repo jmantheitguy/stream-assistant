@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { eq } from 'drizzle-orm'
 import { db, schema } from '../src/db'
+import { PRESETS, type Permission } from '../src/permissions'
 import { Client, PASSWORD, makeUser, outbox, setupStreamer, signIn } from './helpers'
 
 const NEW_PASSWORD = ['another', 'long', 'pass', 'phrase'].join(' ')
@@ -32,8 +33,10 @@ test("Better Auth's own change-password endpoint is closed", async () => {
   expect(r.status).toBe(404)
 })
 
-async function grant(s: Client, emailAddress: string, role: 'manager' | 'moderator') {
-  const r = await s.send('POST', s.path('/delegates'), { email: emailAddress, role })
+/** Grants a preset (Manager: settings; Moderator: read-only) or an exact permission list. */
+async function grant(s: Client, emailAddress: string, access: keyof typeof PRESETS | Permission[]) {
+  const permissions = Array.isArray(access) ? access : PRESETS[access]
+  const r = await s.send('POST', s.path('/delegates'), { email: emailAddress, permissions })
   expect(r.status).toBe(201)
   return (await r.json()) as { status: 'granted' | 'pending'; url?: string; emailed?: boolean }
 }
@@ -52,7 +55,7 @@ test('granting an existing account gives access at once, next to its own channel
     [s.tenantId, 'manager'],
   ])
   // Granting the same account twice is refused, not duplicated.
-  expect((await s.send('POST', s.path('/delegates'), { email: 'ally@example.com', role: 'moderator' })).status).toBe(409)
+  expect((await s.send('POST', s.path('/delegates'), { email: 'ally@example.com', permissions: [] })).status).toBe(409)
 })
 
 test('a grant to a new email gives a sign-up link only that email can use, once', async () => {
@@ -60,7 +63,7 @@ test('a grant to a new email gives a sign-up link only that email can use, once'
   const { status, url } = await grant(s, 'newmod@example.com', 'moderator')
   expect(status).toBe('pending')
   const token = tokenOf(url!)
-  expect(await new Client().getJson(`/api/invites/${token}`)).toMatchObject({ tenant_name: 'ownerchan', role: 'moderator', email: 'newmod@example.com', invited_by: 'Owner' })
+  expect(await new Client().getJson(`/api/invites/${token}`)).toMatchObject({ tenant_name: 'ownerchan', role: 'moderator', permissions: [], email: 'newmod@example.com', invited_by: 'Owner' })
 
   const r = await new Client().request('POST', `/api/invites/${token}/accept-new`, { display_name: 'Mo', password: PASSWORD })
   expect(r.status).toBe(200)
@@ -114,7 +117,7 @@ test('managers edit settings but not keys, Twitch, or access; moderators only re
   expect((await mgr.send('PUT', s.path('/credentials/openai'), { api_key: 'sk-manager-key-1234' })).status).toBe(404)
   expect((await mgr.send('POST', s.path('/twitch/bot/connect'))).status).toBe(404)
   expect((await mgr.request('GET', s.path('/members'))).status).toBe(404)
-  expect((await mgr.send('POST', s.path('/delegates'), { email: 'x@example.com', role: 'manager' })).status).toBe(404)
+  expect((await mgr.send('POST', s.path('/delegates'), { email: 'x@example.com', permissions: [] })).status).toBe(404)
 
   expect((await mod.send('PUT', s.path('/personality'), personality)).status).toBe(404)
   expect((await mod.send('POST', s.path('/playground/messages'), { author: 'a', text: 'hi' })).status).toBe(404)
@@ -125,7 +128,7 @@ test('managers edit settings but not keys, Twitch, or access; moderators only re
   // Promoting the moderator takes effect on their next request.
   const { members } = await s.getJson(s.path('/members'))
   const modId = members.find((x: { email: string }) => x.email === 'mod@example.com').user_id
-  expect((await s.send('PATCH', s.path(`/members/${modId}`), { role: 'manager' })).status).toBe(204)
+  expect((await s.send('PATCH', s.path(`/members/${modId}`), { permissions: PRESETS.manager })).status).toBe(204)
   expect((await mod.send('PUT', s.path('/personality'), personality)).status).toBe(200)
 })
 
@@ -141,7 +144,7 @@ test('owners remove delegates and delegates can leave; the owner cannot be remov
   const id = (e: string) => members.find((x: { email: string }) => x.email === e).user_id
 
   expect((await s.send('DELETE', s.path(`/members/${id('owner@example.com')}`))).status).toBe(409)
-  expect((await s.send('PATCH', s.path(`/members/${id('owner@example.com')}`), { role: 'moderator' })).status).toBe(409)
+  expect((await s.send('PATCH', s.path(`/members/${id('owner@example.com')}`), { permissions: [] })).status).toBe(409)
   expect((await s.send('POST', s.path('/leave'))).status).toBe(409)
 
   expect((await s.send('DELETE', s.path(`/members/${id('a@example.com')}`))).status).toBe(204)
@@ -175,7 +178,7 @@ test("another channel's owner cannot manage this channel's access", async () => 
   await makeUser('rival@example.com', 'streamer')
   const rival = await signIn('rival@example.com')
   expect((await rival.request('GET', s.path('/members'))).status).toBe(404)
-  expect((await rival.send('POST', s.path('/delegates'), { email: 'rival@example.com', role: 'manager' })).status).toBe(404)
+  expect((await rival.send('POST', s.path('/delegates'), { email: 'rival@example.com', permissions: [] })).status).toBe(404)
 })
 
 async function userId(emailAddress: string) {
@@ -235,4 +238,90 @@ test('a transfer needs a delegate of this channel who owns no channel yet', asyn
   await makeUser('helper@example.com', 'moderator', otherChannel)
   const helper = await userId('helper@example.com')
   expect((await s.send('POST', `/api/tenants/${otherChannel}/transfer`, { user_id: helper, password: PASSWORD })).status).toBe(403)
+})
+
+test('each permission opens exactly its own area, and changes take effect on the next request', async () => {
+  const s = await setupStreamer()
+  await makeUser('keys@example.com', null)
+  await grant(s, 'keys@example.com', ['api_keys', 'twitch'])
+  const d = await signIn('keys@example.com')
+  const me = await d.getJson('/api/auth/me')
+  expect(me.memberships).toEqual([{ tenant_id: s.tenantId, tenant_name: 'ownerchan', role: 'manager', permissions: ['api_keys', 'twitch'], team_role: null }])
+
+  // Granted: API keys and Twitch connections.
+  // (Saving a key checks it with the provider, so removing one stands in for both.)
+  expect((await d.send('DELETE', s.path('/credentials/openai'))).status).toBe(204)
+  expect((await d.request('GET', s.path('/credentials'))).status).toBe(200)
+  expect((await d.send('POST', s.path('/twitch/bot/connect'))).status).toBe(200)
+  // Not granted: every other area, while reading stays open.
+  const personality = await d.getJson(s.path('/personality'))
+  expect((await d.send('PUT', s.path('/personality'), personality)).status).toBe(404)
+  // The API key card needs the model settings, so key holders read them but cannot change them.
+  const ai = await d.getJson(s.path('/ai-settings'))
+  expect((await d.send('PUT', s.path('/ai-settings'), ai)).status).toBe(404)
+  expect((await d.send('POST', s.path('/playground/messages'), { author: 'a', text: 'hi' })).status).toBe(404)
+  expect((await d.request('GET', s.path('/audit-logs'))).status).toBe(404)
+  const chat = await d.getJson(s.path('/chat'))
+  expect((await d.send('PUT', s.path('/chat'), chat.settings)).status).toBe(404)
+  expect((await d.send('POST', s.path('/chat/pause'), { minutes: 5 })).status).toBe(404)
+  // Even with every permission, the team and the channel stay with the owner.
+  const id = me.id
+  expect((await s.send('PATCH', s.path(`/members/${id}`), { permissions: ['personality', 'ai_budget', 'playground', 'live_chat', 'activity', 'api_keys', 'twitch'] })).status).toBe(204)
+  expect((await d.send('PUT', s.path('/personality'), personality)).status).toBe(200)
+  expect((await d.send('PUT', s.path('/chat'), chat.settings)).status).toBe(200)
+  expect((await d.request('GET', s.path('/members'))).status).toBe(404)
+  expect((await d.send('PATCH', s.path(`/members/${id}`), { permissions: [] })).status).toBe(404)
+  expect((await d.send('POST', s.path('/transfer'), { user_id: id, password: PASSWORD })).status).toBe(404)
+  // Taking everything away leaves read-only access, at once.
+  expect((await s.send('PATCH', s.path(`/members/${id}`), { permissions: [] })).status).toBe(204)
+  expect((await d.send('DELETE', s.path('/credentials/openai'))).status).toBe(404)
+  expect((await d.request('GET', s.path('/usage/summary'))).status).toBe(200)
+})
+
+test('unknown permissions are refused, and a pending grant carries its permissions to the new account', async () => {
+  const s = await setupStreamer()
+  expect((await s.send('POST', s.path('/delegates'), { email: 'x@example.com', permissions: ['team'] })).status).toBe(422)
+  const { url } = await grant(s, 'newbie@example.com', ['live_chat', 'playground'])
+  expect(await new Client().getJson(`/api/invites/${tokenOf(url!)}`)).toMatchObject({ permissions: ['playground', 'live_chat'] })
+  const r = await new Client().request('POST', `/api/invites/${tokenOf(url!)}/accept-new`, { display_name: 'New', password: PASSWORD })
+  const body = (await r.json()) as { memberships: { permissions: string[] }[] }
+  expect(body.memberships[0]!.permissions).toEqual(['playground', 'live_chat'])
+})
+
+test('a custom role sets the dashboard permissions of everyone holding it, and deleting it leaves them read-only', async () => {
+  const s = await setupStreamer()
+  const r = await s.send('POST', s.path('/roles'), { name: 'Editors', permissions: ['personality'], twitch_logins: ['@Some_Mod'] })
+  expect(r.status).toBe(201)
+  const role = (await r.json()) as { id: string; twitch_logins: string[] }
+  expect(role.twitch_logins).toEqual(['some_mod'])
+  expect((await s.send('POST', s.path('/roles'), { name: 'Editors', permissions: [], twitch_logins: [] })).status).toBe(409)
+
+  await makeUser('ed@example.com', null)
+  expect((await s.send('POST', s.path('/delegates'), { email: 'ed@example.com', team_role_id: role.id })).status).toBe(201)
+  const d = await signIn('ed@example.com')
+  expect((await d.getJson('/api/auth/me')).memberships[0]).toMatchObject({ permissions: ['personality'], team_role: 'Editors' })
+  const personality = await d.getJson(s.path('/personality'))
+  expect((await d.send('PUT', s.path('/personality'), personality)).status).toBe(200)
+  expect((await d.request('GET', s.path('/audit-logs'))).status).toBe(404)
+
+  // Editing the role changes what its holders can do on their next request.
+  expect((await s.send('PUT', s.path(`/roles/${role.id}`), { name: 'Editors', permissions: ['activity'], twitch_logins: [] })).status).toBe(200)
+  expect((await d.send('PUT', s.path('/personality'), personality)).status).toBe(404)
+  expect((await d.request('GET', s.path('/audit-logs'))).status).toBe(200)
+  // Only the owner manages roles.
+  expect((await d.request('GET', s.path('/roles'))).status).toBe(404)
+
+  expect((await s.send('DELETE', s.path(`/roles/${role.id}`))).status).toBe(204)
+  expect((await d.getJson('/api/auth/me')).memberships[0]).toMatchObject({ role: 'moderator', permissions: [], team_role: null })
+  expect((await d.request('GET', s.path('/audit-logs'))).status).toBe(404)
+  expect((await d.request('GET', s.path('/usage/summary'))).status).toBe(200)
+})
+
+test("a role from another channel cannot be granted", async () => {
+  const s = await setupStreamer()
+  const other = await makeUser('other@example.com', 'streamer')
+  const o = await signIn('other@example.com')
+  const r = await o.send('POST', `/api/tenants/${other}/roles`, { name: 'Theirs', permissions: ['api_keys'], twitch_logins: [] })
+  const theirs = (await r.json()) as { id: string }
+  expect((await s.send('POST', s.path('/delegates'), { email: 'x@example.com', team_role_id: theirs.id })).status).toBe(404)
 })

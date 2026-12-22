@@ -2,13 +2,15 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import Shell from '../components/AuthShell'
 import { Button, Notice, TextField, cn } from '../components/ui'
-import { api, roleLabel, type Me, type Role } from '../lib/api'
+import { api, permissionLabel, PRESETS, roleLabel, type Me, type Permission, type Role } from '../lib/api'
 import { useAuth } from '../lib/auth'
 
 interface InviteInfo {
   tenant_id: string
   tenant_name: string
   role: Role
+  permissions: Permission[]
+  team_role: string | null
   email: string
   invited_by: string | null
 }
@@ -71,8 +73,10 @@ export default function InvitePage({ token }: { token: string }) {
   }
   if (!info) return null
 
-  const role = roleLabel[info.role].toLowerCase()
-  const description = `${info.invited_by ?? 'A streamer'} gave ${info.email} access to ${info.tenant_name} as a ${role}.`
+  const preset = info.permissions.length === PRESETS.manager.length && PRESETS.manager.every((p) => info.permissions.includes(p))
+  const role = info.team_role ?? (preset || !info.permissions.length ? roleLabel[info.role].toLowerCase() : 'team member')
+  const can = info.permissions.length ? ` They can change: ${info.permissions.map((p) => permissionLabel[p].name).join(', ')}.` : ' They can view the channel without changing anything.'
+  const description = `${info.invited_by ?? 'A streamer'} gave ${info.email} access to ${info.tenant_name} as ${/^[aeiou]/i.test(role) ? 'an' : 'a'} ${role}.${can}`
 
   if (me) {
     const matches = me.email.toLowerCase() === info.email

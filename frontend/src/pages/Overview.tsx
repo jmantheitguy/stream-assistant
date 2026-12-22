@@ -52,7 +52,8 @@ function TwitchRow({ label, c }: { label: string; c?: TwitchStatus['bot'] }) {
 
 export default function Overview() {
   const path = useTenantPath()
-  const { canEdit } = useAuth()
+  const { can } = useAuth()
+  const canEdit = can('playground')
   const { hasKey } = useLayout()
   const [usage, setUsage] = useState<UsageSummary | null>(null)
   const [twitch, setTwitch] = useState<TwitchStatus | null>(null)

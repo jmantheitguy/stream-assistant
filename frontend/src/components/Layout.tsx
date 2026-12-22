@@ -1,20 +1,21 @@
 import { Activity, BarChart3, Bot, ChevronsUpDown, Cpu, KeyRound, LayoutDashboard, LogOut, MessagesSquare, Sparkles, Tv, Users } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router'
-import { roleLabel } from '../lib/api'
+import { roleLabel, type Permission } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { useHasAIKey } from '../lib/setup'
 import { cn } from './ui'
 
-// `edit` pages are for owners and managers; `owner` pages for the owner only.
-const nav: { to: string; label: string; icon: typeof Bot; needs?: 'edit' | 'owner' }[] = [
+// Pages without `needs` are open to everyone with access (read-only without the permission);
+// the others need one of the listed permissions.
+const nav: { to: string; label: string; icon: typeof Bot; needs?: Permission[] | 'owner' }[] = [
   { to: '/', label: 'Overview', icon: LayoutDashboard },
   { to: '/personality', label: 'Personality', icon: Bot },
-  { to: '/playground', label: 'Chat playground', icon: MessagesSquare, needs: 'edit' },
+  { to: '/playground', label: 'Chat playground', icon: MessagesSquare, needs: ['playground'] },
   { to: '/usage', label: 'Usage & costs', icon: BarChart3 },
   { to: '/twitch', label: 'Twitch', icon: Tv },
-  { to: '/ai', label: 'AI & budget', icon: Cpu, needs: 'edit' },
+  { to: '/ai', label: 'AI & budget', icon: Cpu, needs: ['ai_budget', 'api_keys'] },
   { to: '/team', label: 'Team access', icon: Users, needs: 'owner' },
-  { to: '/activity', label: 'Activity log', icon: Activity, needs: 'edit' },
+  { to: '/activity', label: 'Activity log', icon: Activity, needs: ['activity'] },
 ]
 
 const NEW_CHANNEL = '__new'
@@ -43,7 +44,7 @@ function ChannelSwitcher() {
         >
           {me.memberships.map((m) => (
             <option key={m.tenant_id} value={m.tenant_id}>
-              {m.tenant_name} · {roleLabel[m.role]}
+              {m.tenant_name} · {m.team_role ?? roleLabel[m.role]}
             </option>
           ))}
           {!ownsChannel && <option value={NEW_CHANNEL}>+ Create your own channel</option>}
@@ -76,8 +77,8 @@ function SetupBanner() {
 }
 
 export default function Layout() {
-  const { me, tenantId, canEdit, isOwner, signOut } = useAuth()
-  const items = nav.filter((n) => !n.needs || (n.needs === 'owner' ? isOwner : canEdit))
+  const { me, tenantId, can, isOwner, signOut } = useAuth()
+  const items = nav.filter((n) => !n.needs || (n.needs === 'owner' ? isOwner : n.needs.some(can)))
   const hasKey = useHasAIKey(tenantId)
   const { pathname } = useLocation()
   const initials = (me?.display_name || me?.email || '?').slice(0, 1).toUpperCase()
@@ -151,7 +152,7 @@ export default function Layout() {
           ))}
         </nav>
         <main className="mx-auto max-w-6xl px-4 py-8 md:px-10">
-          {isOwner && hasKey === false && pathname !== '/ai' && <SetupBanner />}
+          {can('api_keys') && hasKey === false && pathname !== '/ai' && <SetupBanner />}
           <Outlet context={{ hasKey } satisfies LayoutContext} />
         </main>
       </div>

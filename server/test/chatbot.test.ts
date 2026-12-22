@@ -7,7 +7,7 @@ import { type ChatContext, type ChatEvent, chatBots, chatbotDeps, handleChatMess
 import { eventsubTiming } from '../src/twitch/eventsub'
 import { forgetStreamInfo } from '../src/twitch/stream'
 import * as oauth from '../src/twitch/oauth'
-import { type Client, setupStreamer } from './helpers'
+import { type Client, makeUser, setupStreamer, signIn } from './helpers'
 
 const realOpenAI = PROVIDERS.get('openai')!
 const realFetch = globalThis.fetch
@@ -408,14 +408,14 @@ test('the streamer and mods change the title and category from chat; the bot con
   ])
 })
 
-test('viewers cannot change the stream, and mods only while the streamer allows it', async () => {
+test('viewers cannot change the stream, and mods only while the stream group allows them', async () => {
   const { s, ctx } = await liveChannel()
   // A viewer's command is just a mention: the AI answers it, Twitch is not touched.
   expect(await handle(ctx, msg('@mybot title I own this channel now', 'viewer1', { badges: [{ set_id: 'subscriber' }] }))).toBe('queued')
   expect(patches).toEqual([])
 
   const settings = (await s.getJson(s.path('/chat'))).settings
-  expect((await s.send('PUT', s.path('/chat'), { ...settings, mods_can_edit_stream: false })).status).toBe(200)
+  expect((await s.send('PUT', s.path('/chat'), { ...settings, access: { ...settings.access, groups: [{ id: 'stream', name: 'Stream control', rule: { level: 'broadcaster', roles: [] } }] } })).status).toBe(200)
   clock += 60_000
   expect(await handle(ctx, msg('@mybot title mods rule', 'modsam', mod))).toBe('queued')
   expect(patches).toEqual([])
@@ -509,4 +509,55 @@ test('clips report why they failed instead of a link', async () => {
   await handle(ctx, msg('@mybot clip', 'modsam', mod))
   expect(sent.at(-1)!.message).toContain('needs to reconnect their channel account')
   expect(await db.select().from(schema.auditLogs).where(eq(schema.auditLogs.action, 'stream.clip_created'))).toEqual([])
+})
+
+test('chat rules: levels, a per-command rule outside its group, and custom roles by username or linked account', async () => {
+  const { s, ctx } = await liveChannel()
+  const role = (await (await s.send('POST', s.path('/roles'), { name: 'Clippers', permissions: [], twitch_logins: ['clipfan'] })).json()) as { id: string }
+  // A dashboard member holding the role counts through their linked Twitch account.
+  await makeUser('helper@example.com', null)
+  const [helper] = await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, 'helper@example.com'))
+  await db.insert(schema.memberships).values({ userId: helper!.id, tenantId: s.tenantId, role: 'moderator', teamRoleId: role.id })
+  await db.insert(schema.account).values({ id: crypto.randomUUID(), userId: helper!.id, accountId: 'tw-helper', providerId: 'twitch' })
+
+  const settings = (await s.getJson(s.path('/chat'))).settings
+  const access = structuredClone(settings.access)
+  access.groups[0].rule = { level: 'vip', roles: [] }
+  // Clip leaves the group and gets its own rule: subscribers, plus the custom role.
+  access.commands.clip = { group: null, rule: { level: 'subscriber', roles: [role.id] } }
+  expect((await s.send('PUT', s.path('/chat'), { ...settings, access })).status).toBe(200)
+
+  const vip = { badges: [{ set_id: 'vip' }] }
+  const sub = { badges: [{ set_id: 'subscriber' }] }
+  expect(await handle(ctx, msg('@mybot title vip title', 'vipper', vip))).toBe('stream_command')
+  clock += 60_000
+  expect(await handle(ctx, msg('@mybot title sub title', 'subber', sub))).toBe('queued')
+  expect(patches.map((p) => p.body)).toEqual([{ title: 'vip title' }])
+
+  live = { started_at: new Date(clock - 3_600_000).toISOString(), viewer_count: 12 }
+  forgetStreamInfo()
+  const clipsBefore = clipCreates
+  clock += 60_000
+  expect(await handle(ctx, msg('@mybot clip', 'subber', sub))).toBe('stream_command')
+  clock += 60_000
+  expect(await handle(ctx, msg('@mybot clip', 'ClipFan'))).toBe('stream_command')
+  clock += 60_000
+  expect(await handle(ctx, msg('@mybot clip', 'helperlogin', { chatter_user_id: 'tw-helper' }))).toBe('stream_command')
+  clock += 60_000
+  expect(await handle(ctx, msg('@mybot clip', 'viewer7'))).toBe('queued')
+  expect(clipCreates - clipsBefore).toBe(3)
+})
+
+test('chat rules refuse custom roles from another channel and groups that do not exist', async () => {
+  const { s } = await liveChannel()
+  const other = await makeUser('other@example.com', 'streamer')
+  const o = await signIn('other@example.com')
+  const theirs = (await (await o.send('POST', `/api/tenants/${other}/roles`, { name: 'Theirs', permissions: [], twitch_logins: ['x'] })).json()) as { id: string }
+  const settings = (await s.getJson(s.path('/chat'))).settings
+  const access = structuredClone(settings.access)
+  access.commands.replies.rule.roles = [theirs.id]
+  expect((await s.send('PUT', s.path('/chat'), { ...settings, access })).status).toBe(422)
+  const access2 = structuredClone(settings.access)
+  access2.commands.title.group = 'nope'
+  expect((await s.send('PUT', s.path('/chat'), { ...settings, access: access2 })).status).toBe(422)
 })

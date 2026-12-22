@@ -5,7 +5,7 @@ import { Hono } from 'hono'
 import { COST, dayStart, monthStart, period } from '../ai/budget'
 import { fromMicros, toMicros } from '../ai/pricing'
 import { db, schema } from '../db'
-import { type AppEnv, anyMember, editors } from '../http'
+import { type AppEnv, allowedTo, anyMember } from '../http'
 
 const r = schema.aiRequests
 const ok = sql`${r.status} = 'succeeded'`
@@ -114,7 +114,7 @@ export const usageRoutes = new Hono<AppEnv>()
     )
   })
 
-  .get('/audit-logs', editors, async (c) => {
+  .get('/audit-logs', allowedTo('activity'), async (c) => {
     const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 100) || 100, 1), 500)
     const a = schema.auditLogs
     const rows = await db

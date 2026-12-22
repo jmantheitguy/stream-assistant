@@ -5,13 +5,14 @@
 // of messages. Cooldowns, a bounded queue, and dropping stale messages keep it from flooding
 // chat, including right after a reconnect.
 
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { replyToChat } from '../ai/conversation'
 import { db, schema } from '../db'
 import { log } from '../log'
 import { HelixError, createClip, findCategory, getClip, getStreamInfo, sendChatMessage, subscribeToChat, updateChannel } from './api'
 import { EVENTSUB_URL, EventSubSocket, type Metadata, type SocketState } from './eventsub'
 import * as oauth from './oauth'
+import { type ChatRule, type Command, type RolePeople, allowedBy, ruleFor } from '../permissions'
 import { forgetStreamInfo, streamInfo } from './stream'
 
 /** Messages older than this when they would be answered are left alone. */
@@ -134,10 +135,33 @@ async function makeClip(ctx: ChatContext, e: ChatEvent): Promise<string> {
   return 'Twitch started the clip but didn’t finish it. Try again in a moment.'
 }
 
-/** The streamer always; moderators unless the streamer turned that off. */
-const mayEditStream = (ctx: ChatContext, e: ChatEvent, modsAllowed: boolean) =>
-  e.chatter_user_id === ctx.broadcasterId ||
-  !!e.badges?.some((b) => b.set_id === 'broadcaster' || (modsAllowed && b.set_id === 'moderator'))
+/** Twitch usernames and linked Twitch accounts of each custom role used by a rule. */
+async function rolePeople(tenantId: string, roleIds: string[]): Promise<RolePeople> {
+  const people: RolePeople = new Map()
+  if (!roleIds.length) return people
+  const roles = await db
+    .select({ id: schema.teamRoles.id, logins: schema.teamRoles.twitchLogins })
+    .from(schema.teamRoles)
+    .where(and(eq(schema.teamRoles.tenantId, tenantId), inArray(schema.teamRoles.id, roleIds)))
+  for (const r of roles) people.set(r.id, { logins: new Set(r.logins), twitchIds: new Set() })
+  // Dashboard members holding the role count by their linked Twitch account (Sign in with Twitch).
+  const linked = await db
+    .select({ roleId: schema.memberships.teamRoleId, twitchId: schema.account.accountId })
+    .from(schema.memberships)
+    .innerJoin(schema.account, and(eq(schema.account.userId, schema.memberships.userId), eq(schema.account.providerId, 'twitch')))
+    .where(and(eq(schema.memberships.tenantId, tenantId), inArray(schema.memberships.teamRoleId, roleIds)))
+  for (const l of linked) people.get(l.roleId!)?.twitchIds.add(l.twitchId)
+  return people
+}
+
+/** Whether this chatter may use a command, under the streamer's rule for it (see permissions.ts). */
+async function allows(ctx: ChatContext, e: ChatEvent, rule: ChatRule): Promise<boolean> {
+  const who = { isBroadcaster: e.chatter_user_id === ctx.broadcasterId, badges: (e.badges ?? []).map((b) => b.set_id), login: e.chatter_user_login, userId: e.chatter_user_id }
+  // Most checks need no lookup: a badge already allows it, or the rule names no roles.
+  const byBadge = allowedBy({ ...rule, roles: [] }, who, new Map())
+  if (byBadge || !rule.roles.length) return byBadge
+  return allowedBy(rule, who, await rolePeople(ctx.tenantId, rule.roles))
+}
 
 const RECONNECT = 'I can’t change the stream yet. The streamer needs to reconnect their channel account on the Stream Assistant dashboard.'
 
@@ -224,10 +248,12 @@ export async function handleChatMessage(ctx: ChatContext, e: ChatEvent, sentAt: 
   if (now - sentAt.getTime() > STALE_MS) return { decision: 'stored' }
   // Title and category commands work even while replies are paused: they were asked for directly.
   const command = parseStreamCommand(ctx, text)
-  if (command && mayEditStream(ctx, e, settings.modsCanEditStream)) {
+  if (command && (await allows(ctx, e, ruleFor(settings.access, command.kind as Command)))) {
     return { decision: 'stream_command', done: answerStreamCommand(ctx, e, command) }
   }
   if (!settings.enabled || (settings.pausedUntil && settings.pausedUntil.getTime() > now)) return { decision: 'stored' }
+  // The streamer can limit replies to subscribers, VIPs, or moderators. Others stay context.
+  if (!(await allows(ctx, e, ruleFor(settings.access, 'replies')))) return { decision: 'stored' }
 
   const pace = paceFor(ctx.tenantId)
   const mentioned = settings.replyToMentions && mentionsBot(ctx, e)

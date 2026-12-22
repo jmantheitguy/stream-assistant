@@ -4,7 +4,7 @@ import { and, eq, lt } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { config } from '../config'
 import { db, schema } from '../db'
-import { type AppEnv, HttpError, audit, clientIp, anyMember, requireAuth, ownerOnly } from '../http'
+import { type AppEnv, HttpError, audit, clientIp, allowedTo, anyMember, requireAuth } from '../http'
 import { log } from '../log'
 import { decryptSecret, hashToken, newToken } from '../security'
 import * as oauth from '../twitch/oauth'
@@ -54,7 +54,7 @@ export const tenantTwitchRoutes = new Hono<AppEnv>()
     })
   })
 
-  .post('/:kind/connect', ownerOnly, async (c) => {
+  .post('/:kind/connect', allowedTo('twitch'), async (c) => {
     // Returns the Twitch URL to send the browser to. The state is tied to this login session.
     const kind = kindParam(c.req.param('kind'))
     const state = newToken()
@@ -76,7 +76,7 @@ export const tenantTwitchRoutes = new Hono<AppEnv>()
     return c.json({ authorize_url: url })
   })
 
-  .post('/:kind/check', ownerOnly, async (c) => {
+  .post('/:kind/check', allowedTo('twitch'), async (c) => {
     // Refreshes the token if needed and asks Twitch whether it is still valid.
     const kind = kindParam(c.req.param('kind'))
     const { tenantId } = c.get('access')
@@ -89,7 +89,7 @@ export const tenantTwitchRoutes = new Hono<AppEnv>()
     return c.json(connectionOut(kind, await findConnection(tenantId, kind)))
   })
 
-  .delete('/:kind', ownerOnly, async (c) => {
+  .delete('/:kind', allowedTo('twitch'), async (c) => {
     const kind = kindParam(c.req.param('kind'))
     const { tenantId } = c.get('access')
     const connection = await findConnection(tenantId, kind)

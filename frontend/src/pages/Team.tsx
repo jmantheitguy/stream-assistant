@@ -1,7 +1,7 @@
-import { Check, Copy, MailPlus, UserPlus } from 'lucide-react'
+import { Check, Copy, MailPlus, Pencil, Plus, ShieldCheck, UserPlus } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { Badge, Button, Card, EmptyState, Notice, PageHeader, SelectField, TextField } from '../components/ui'
-import { api, fullTime, roleLabel, timeAgo, type Me, type Role } from '../lib/api'
+import { Badge, Button, Card, EmptyState, Notice, PageHeader, SelectField, TextArea, TextField, cn } from '../components/ui'
+import { api, fullTime, PERMISSIONS, permissionLabel, PRESETS, timeAgo, type Me, type Permission, type Role, type TeamRole } from '../lib/api'
 import { useAuth, useTenantPath } from '../lib/auth'
 
 interface Member {
@@ -9,13 +9,16 @@ interface Member {
   display_name: string
   email: string
   role: Role
+  team_role_id: string | null
+  permissions: Permission[]
   joined_at: string
 }
 
 interface Pending {
   id: string
   email: string
-  role: Role
+  team_role_id: string | null
+  permissions: Permission[]
   created_at: string
   expires_at: string
 }
@@ -23,9 +26,85 @@ interface Pending {
 type GrantResult = { emailed: boolean } & ({ status: 'granted' } | { status: 'pending'; url: string; expires_at: string })
 type Granted = GrantResult & { email: string }
 
-const ROLE_HELP: Record<'manager' | 'moderator', string> = {
-  manager: 'Can change the personality, AI and budget settings, use the playground, and see the activity log.',
-  moderator: 'Can see the personality, usage, and Twitch status. Can’t change anything.',
+/** What a delegate gets: a custom role, or their own permissions. */
+type Access = { team_role_id: string } | { permissions: Permission[] }
+
+const same = (a: Permission[], b: Permission[]) => a.length === b.length && a.every((p) => b.includes(p))
+
+/** How someone's access reads in a list: their role's name, a preset, or "Custom". */
+function accessLabel(x: { team_role_id: string | null; permissions: Permission[]; role?: Role }, roles: TeamRole[]) {
+  if (x.role === 'streamer') return 'Owner'
+  const r = roles.find((r) => r.id === x.team_role_id)
+  if (r) return r.name
+  if (same(x.permissions, PRESETS.manager)) return 'Manager'
+  if (!x.permissions.length) return 'Moderator'
+  return 'Custom'
+}
+
+const accessOf = (x: { team_role_id: string | null; permissions: Permission[] }): Access => (x.team_role_id ? { team_role_id: x.team_role_id } : { permissions: x.permissions })
+
+function PermissionBoxes({ value, onChange, disabled, idPrefix }: { value: Permission[]; onChange: (p: Permission[]) => void; disabled?: boolean; idPrefix: string }) {
+  return (
+    <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+      {PERMISSIONS.map((p) => {
+        const on = value.includes(p)
+        return (
+          <label key={p} htmlFor={`${idPrefix}-${p}`} className={cn('flex items-start gap-2.5 rounded-lg px-2 py-1.5', !disabled && 'cursor-pointer hover:bg-line/40')}>
+            <input
+              id={`${idPrefix}-${p}`}
+              type="checkbox"
+              checked={on}
+              disabled={disabled}
+              onChange={() => onChange(on ? value.filter((x) => x !== p) : PERMISSIONS.filter((x) => x === p || value.includes(x)))}
+              className="mt-0.5 size-4 shrink-0 accent-violet-500"
+            />
+            <span className="min-w-0">
+              <span className="block text-[13px] font-medium">{permissionLabel[p].name}</span>
+              <span className="block text-xs text-muted">{permissionLabel[p].help}</span>
+            </span>
+          </label>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Picks a starting point or a custom role, then shows exactly what that allows. */
+function AccessPicker({ value, onChange, roles, idPrefix }: { value: Access; onChange: (a: Access) => void; roles: TeamRole[]; idPrefix: string }) {
+  const role = 'team_role_id' in value ? roles.find((r) => r.id === value.team_role_id) : undefined
+  const perms = role ? role.permissions : 'permissions' in value ? value.permissions : []
+  const choice = role ? role.id : same(perms, PRESETS.manager) ? 'manager' : !perms.length ? 'moderator' : 'custom'
+  return (
+    <div className="space-y-3">
+      <div className="sm:max-w-sm">
+      <SelectField
+        label="Access"
+        value={choice}
+        onChange={(e) => {
+          const v = e.target.value
+          if (v === 'manager' || v === 'moderator') onChange({ permissions: PRESETS[v] })
+          else if (v === 'custom') onChange({ permissions: perms.length && !same(perms, PRESETS.manager) ? perms : ['live_chat'] })
+          else onChange({ team_role_id: v })
+        }}
+      >
+        <option value="manager">Manager</option>
+        <option value="moderator">Moderator (view only)</option>
+        <option value="custom">Custom</option>
+        {roles.length > 0 && (
+          <optgroup label="Custom roles">
+            {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </optgroup>
+        )}
+      </SelectField>
+      </div>
+      <PermissionBoxes value={perms} onChange={(p) => onChange({ permissions: p })} disabled={!!role} idPrefix={idPrefix} />
+      <p className="text-xs text-muted">
+        {role
+          ? `Set by the ${role.name} role. Editing the role changes it for everyone who has it.`
+          : 'Everyone with access can see the overview, personality, usage, and Twitch status. Only you manage the team.'}
+      </p>
+    </div>
+  )
 }
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
@@ -130,16 +209,182 @@ function TransferCard({ delegates }: { delegates: Member[] }) {
   )
 }
 
+const parseLogins = (text: string) =>
+  text
+    .split(/[\s,]+/)
+    .map((u) => u.trim().replace(/^@/, '').toLowerCase())
+    .filter(Boolean)
+
+/** Creates or edits a custom role: its dashboard permissions and the Twitch usernames in it. */
+function RoleForm({ role, onDone, onCancel }: { role?: TeamRole; onDone: () => Promise<void>; onCancel: () => void }) {
+  const path = useTenantPath()
+  const [name, setName] = useState(role?.name ?? '')
+  const [permissions, setPermissions] = useState<Permission[]>(role?.permissions ?? [])
+  const [logins, setLogins] = useState((role?.twitch_logins ?? []).join(', '))
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      const body = { name, permissions, twitch_logins: parseLogins(logins) }
+      await api(role ? 'PUT' : 'POST', path(role ? `/roles/${role.id}` : '/roles'), body)
+      await onDone()
+    } catch (err) {
+      setError((err as Error).message)
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-4 rounded-lg border border-line bg-panel-2/40 p-4">
+      <TextField label="Role name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={40} placeholder="Clip team" className="sm:max-w-xs" />
+      <div>
+        <p className="mb-1.5 text-[13px] font-medium">On the dashboard, people with this role can change</p>
+        <PermissionBoxes value={permissions} onChange={setPermissions} idPrefix={`role-${role?.id ?? 'new'}`} />
+      </div>
+      <TextArea
+        label="Twitch usernames"
+        value={logins}
+        onChange={(e) => setLogins(e.target.value)}
+        rows={2}
+        placeholder="clipfan, another_mod"
+        hint="For chat commands. People on the team with this role count too, once they link Twitch on their account page."
+      />
+      {error && <Notice tone="error">{error}</Notice>}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" disabled={busy}>{busy ? 'Saving…' : role ? 'Save role' : 'Create role'}</Button>
+      </div>
+    </form>
+  )
+}
+
+function RolesCard({ roles, reload }: { roles: TeamRole[]; reload: () => Promise<void> }) {
+  const path = useTenantPath()
+  const [editing, setEditing] = useState<string | null>(null)
+  const done = async () => {
+    await reload()
+    setEditing(null)
+  }
+  return (
+    <Card
+      title="Custom roles"
+      description="Name a set of permissions once and give it to several people. A role can also list Twitch usernames, so you can allow them chat commands on the Twitch page."
+      actions={editing === null && <Button variant="secondary" onClick={() => setEditing('new')}><Plus size={14} /> New role</Button>}
+    >
+      <div className="space-y-3">
+        {editing === 'new' && <RoleForm onDone={done} onCancel={() => setEditing(null)} />}
+        {!roles.length && editing !== 'new' && (
+          <EmptyState icon={ShieldCheck} title="No custom roles yet">
+            Manager and Moderator cover most teams. Make a role when several people need the same mix, like a clip team.
+          </EmptyState>
+        )}
+        {roles.length > 0 && (
+          <ul className="divide-y divide-line rounded-lg border border-line">
+            {roles.map((r) =>
+              editing === r.id ? (
+                <li key={r.id} className="p-2"><RoleForm role={r} onDone={done} onCancel={() => setEditing(null)} /></li>
+              ) : (
+                <li key={r.id} className="flex min-h-16 items-center gap-4 px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-2 text-[13px] font-medium">
+                      {r.name}
+                      <span className="text-xs font-normal text-muted">
+                        {r.members} {r.members === 1 ? 'person' : 'people'}
+                        {r.twitch_logins.length > 0 && ` · ${r.twitch_logins.length} Twitch username${r.twitch_logins.length === 1 ? '' : 's'}`}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 truncate text-xs text-muted">
+                      {r.permissions.length ? r.permissions.map((p) => permissionLabel[p].name).join(' · ') : 'View only on the dashboard'}
+                    </p>
+                  </div>
+                  <Button variant="ghost" onClick={() => setEditing(r.id)} aria-label={`Edit ${r.name}`}><Pencil size={14} /> Edit</Button>
+                  <ConfirmButton label="Delete" confirm="Confirm delete" onConfirm={() => api('DELETE', path(`/roles/${r.id}`)).then(reload)} />
+                </li>
+              ),
+            )}
+          </ul>
+        )}
+        {roles.some((r) => r.members > 0) && <p className="text-xs text-muted">Deleting a role leaves the people who had it with view-only access.</p>}
+      </div>
+    </Card>
+  )
+}
+
+/** One person on the team, with an inline editor for what they can do. */
+function MemberRow({ m, roles, isYou, run }: { m: Member; roles: TeamRole[]; isYou: boolean; run: (action: () => Promise<unknown>) => Promise<boolean> }) {
+  const path = useTenantPath()
+  const [draft, setDraft] = useState<Access | null>(null)
+  const owner = m.role === 'streamer'
+  const label = accessLabel(m, roles)
+  return (
+    <li>
+      <div className="flex min-h-16 items-center gap-4 px-5 py-3">
+        <div className="grid size-8 shrink-0 place-items-center rounded-full bg-violet-500/20 text-xs font-semibold text-violet-200">
+          {(m.display_name || m.email).slice(0, 1).toUpperCase()}
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13px] font-medium">
+            {m.display_name}
+            {isYou && <span className="font-normal text-muted"> (you)</span>}
+          </p>
+          <p className="truncate text-xs text-muted">{m.email}</p>
+        </div>
+        <p className="hidden w-28 text-right text-xs text-muted tabular-nums sm:block" title={fullTime(m.joined_at)}>
+          Added {timeAgo(m.joined_at)}
+        </p>
+        <div className="flex w-40 justify-end">
+          {owner ? (
+            <Badge tone="accent">Owner</Badge>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setDraft(draft ? null : accessOf(m))}
+              aria-expanded={!!draft}
+              title={m.permissions.map((p) => permissionLabel[p].name).join(', ') || 'View only'}
+              className="inline-flex h-8 max-w-full items-center gap-1.5 rounded-lg border border-line-strong px-2.5 text-[13px] hover:border-faint"
+            >
+              <span className="truncate">{label}</span>
+              <span className="text-xs text-muted tabular-nums">{m.permissions.length}/{PERMISSIONS.length}</span>
+              <Pencil size={12} className="shrink-0 text-muted" />
+            </button>
+          )}
+        </div>
+        <div className="flex w-32 justify-end">
+          {!owner && <ConfirmButton label="Remove" confirm="Confirm remove" onConfirm={() => run(() => api('DELETE', path(`/members/${m.user_id}`))).then(() => undefined)} />}
+        </div>
+      </div>
+      {draft && (
+        <div className="mx-5 mb-4 space-y-3 rounded-lg border border-line bg-panel-2/40 p-4">
+          <AccessPicker value={draft} onChange={setDraft} roles={roles} idPrefix={`m-${m.user_id}`} />
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setDraft(null)}>Cancel</Button>
+            <Button onClick={async () => (await run(() => api('PATCH', path(`/members/${m.user_id}`), draft))) && setDraft(null)}>Save access</Button>
+          </div>
+        </div>
+      )}
+    </li>
+  )
+}
+
 export default function TeamPage() {
   const path = useTenantPath()
   const { me, channel } = useAuth()
   const [team, setTeam] = useState<{ members: Member[]; pending: Pending[] } | null>(null)
-  const [role, setRole] = useState<'manager' | 'moderator'>('manager')
+  const [roles, setRoles] = useState<TeamRole[]>([])
+  const [access, setAccess] = useState<Access>({ permissions: PRESETS.manager })
   const [granted, setGranted] = useState<Granted | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
-  const load = useCallback(() => api<{ members: Member[]; pending: Pending[] }>('GET', path('/members')).then(setTeam), [path])
+  const load = useCallback(async () => {
+    const [t, r] = await Promise.all([api<{ members: Member[]; pending: Pending[] }>('GET', path('/members')), api<TeamRole[]>('GET', path('/roles'))])
+    setTeam(t)
+    setRoles(r)
+  }, [path])
   useEffect(() => {
     load()
   }, [load])
@@ -149,8 +394,10 @@ export default function TeamPage() {
     try {
       await action()
       await load()
+      return true
     } catch (err) {
       setError((err as Error).message)
+      return false
     }
   }
 
@@ -161,7 +408,7 @@ export default function TeamPage() {
     setBusy(true)
     setGranted(null)
     await run(async () => {
-      const result = await api<GrantResult>('POST', path('/delegates'), { email, role })
+      const result = await api<GrantResult>('POST', path('/delegates'), { email, ...access })
       setGranted({ ...result, email })
       formEl.reset()
     })
@@ -177,17 +424,15 @@ export default function TeamPage() {
       />
       <div className="space-y-6">
         <Card title="Give someone access" description="Enter the email of their Stream Assistant account, or the email they’ll sign up with.">
-          <form onSubmit={grant} className="grid gap-4 sm:grid-cols-[1fr_200px_auto] sm:items-start">
-            <TextField label="Email" name="email" type="email" required autoComplete="off" placeholder="mod@example.com" />
-            <SelectField label="Role" value={role} onChange={(e) => setRole(e.target.value as 'manager' | 'moderator')}>
-              <option value="manager">Manager</option>
-              <option value="moderator">Moderator</option>
-            </SelectField>
-            <Button type="submit" disabled={busy} className="sm:mt-[26px]">
-              <UserPlus size={15} /> {busy ? 'Adding…' : 'Give access'}
-            </Button>
+          <form onSubmit={grant} className="space-y-4">
+            <TextField label="Email" name="email" type="email" required autoComplete="off" placeholder="mod@example.com" className="sm:max-w-sm" />
+            <AccessPicker value={access} onChange={setAccess} roles={roles} idPrefix="grant" />
+            <div className="flex justify-end">
+              <Button type="submit" disabled={busy}>
+                <UserPlus size={15} /> {busy ? 'Adding…' : 'Give access'}
+              </Button>
+            </div>
           </form>
-          <p className="mt-2 text-xs text-muted">{ROLE_HELP[role]}</p>
           {error && <div className="mt-4"><Notice tone="error">{error}</Notice></div>}
           {granted?.status === 'granted' && (
             <div className="mt-4"><Notice tone="success">
@@ -213,44 +458,12 @@ export default function TeamPage() {
         <Card title="People with access" bodyClassName="px-0 pb-1 pt-0">
           <ul className="divide-y divide-line border-t border-line">
             {team.members.map((m) => (
-              <li key={m.user_id} className="flex min-h-16 items-center gap-4 px-5 py-3">
-                <div className="grid size-8 shrink-0 place-items-center rounded-full bg-violet-500/20 text-xs font-semibold text-violet-200">
-                  {(m.display_name || m.email).slice(0, 1).toUpperCase()}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13px] font-medium">
-                    {m.display_name}
-                    {m.user_id === me?.id && <span className="font-normal text-muted"> (you)</span>}
-                  </p>
-                  <p className="truncate text-xs text-muted">{m.email}</p>
-                </div>
-                <p className="hidden w-28 text-right text-xs text-muted tabular-nums sm:block" title={fullTime(m.joined_at)}>
-                  Added {timeAgo(m.joined_at)}
-                </p>
-                <div className="w-36">
-                  {m.role === 'streamer' ? (
-                    <div className="flex justify-end"><Badge tone="accent">Owner</Badge></div>
-                  ) : (
-                    <select
-                      aria-label={`Role for ${m.display_name}`}
-                      value={m.role}
-                      onChange={(e) => run(() => api('PATCH', path(`/members/${m.user_id}`), { role: e.target.value }))}
-                      className="h-8 w-full rounded-lg border border-line-strong bg-bg px-2 text-[13px] text-text hover:border-faint focus:border-accent focus:outline-none"
-                    >
-                      <option value="manager">Manager</option>
-                      <option value="moderator">Moderator</option>
-                    </select>
-                  )}
-                </div>
-                <div className="flex w-32 justify-end">
-                  {m.role !== 'streamer' && (
-                    <ConfirmButton label="Remove" confirm="Confirm remove" onConfirm={() => run(() => api('DELETE', path(`/members/${m.user_id}`)))} />
-                  )}
-                </div>
-              </li>
+              <MemberRow key={m.user_id} m={m} roles={roles} isYou={m.user_id === me?.id} run={run} />
             ))}
           </ul>
         </Card>
+
+        <RolesCard roles={roles} reload={load} />
 
         <Card title="Waiting for sign-up" bodyClassName={team.pending.length ? 'px-0 pb-1 pt-0' : undefined}>
           {!team.pending.length ? (
@@ -264,10 +477,10 @@ export default function TeamPage() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[13px] font-medium">{p.email}</p>
                     <p className="text-xs text-muted">
-                      {roleLabel[p.role]} · added {timeAgo(p.created_at)} · link expires {day(p.expires_at)}
+                      {accessLabel(p, roles)} · added {timeAgo(p.created_at)} · link expires {day(p.expires_at)}
                     </p>
                   </div>
-                  <ConfirmButton label="Cancel" confirm="Confirm cancel" onConfirm={() => run(() => api('DELETE', path(`/delegates/pending/${p.id}`)))} />
+                  <ConfirmButton label="Cancel" confirm="Confirm cancel" onConfirm={() => run(() => api('DELETE', path(`/delegates/pending/${p.id}`))).then(() => undefined)} />
                 </li>
               ))}
             </ul>

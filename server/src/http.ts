@@ -1,11 +1,12 @@
 // Request helpers shared by routes: errors, body validation, sessions, CSRF, and tenant roles.
 
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { Context, MiddlewareHandler } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import type { z } from 'zod'
 import { auth, type AuthSession } from './auth'
 import { db, schema } from './db'
+import { PERMISSIONS, type Permission } from './permissions'
 import { csrfFor, safeEqual } from './security'
 
 export type Role = 'streamer' | 'manager' | 'moderator'
@@ -13,6 +14,7 @@ export type Role = 'streamer' | 'manager' | 'moderator'
 export interface TenantAccess {
   tenantId: string
   role: Role | null // null when a platform admin acts on a tenant they are not a member of
+  permissions: Permission[] // everything for the owner and platform admins
 }
 
 export type AppEnv = {
@@ -69,20 +71,32 @@ export const requireAuth: MiddlewareHandler<AppEnv> = createMiddleware<AppEnv>(a
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** Grants access when the user holds one of `allowed` in the path's tenant, or is a platform admin. */
-export function requireTenantRole(...allowed: Role[]): MiddlewareHandler<AppEnv> {
+/** A delegate's permissions: their custom role's when they have one. Needs a left join on team_roles. */
+export const effectivePermissions = sql<Permission[]>`coalesce(${schema.teamRoles.permissions}, ${schema.memberships.permissions})`
+
+type Rule = { owner: true } | { anyOf: Permission[] } | { member: true }
+
+/**
+ * Grants access by the user's membership in the path's tenant: the owner can do everything,
+ * delegates what their permissions allow, and platform admins everything everywhere.
+ */
+function requireTenant(rule: Rule): MiddlewareHandler<AppEnv> {
   return createMiddleware<AppEnv>(async (c, next) => {
     const tenantId = c.req.param('tenantId') ?? ''
     const { user } = c.get('auth')
-    let role: Role | null = null
     if (UUID.test(tenantId)) {
       const [row] = await db
-        .select({ role: schema.memberships.role })
+        .select({ role: schema.memberships.role, permissions: effectivePermissions })
         .from(schema.memberships)
+        .leftJoin(schema.teamRoles, eq(schema.teamRoles.id, schema.memberships.teamRoleId))
         .where(and(eq(schema.memberships.userId, user.id), eq(schema.memberships.tenantId, tenantId)))
-      role = row?.role ?? null
-      if ((role && allowed.includes(role)) || user.isPlatformAdmin) {
-        c.set('access', { tenantId, role })
+      const role = row?.role ?? null
+      const permissions: Permission[] = role === 'streamer' || user.isPlatformAdmin ? [...PERMISSIONS] : (row?.permissions ?? [])
+      const allowed =
+        user.isPlatformAdmin ||
+        (!!role && ('member' in rule || ('owner' in rule ? role === 'streamer' : rule.anyOf.some((p) => permissions.includes(p)))))
+      if (allowed) {
+        c.set('access', { tenantId, role, permissions })
         return next()
       }
     }
@@ -91,12 +105,14 @@ export function requireTenantRole(...allowed: Role[]): MiddlewareHandler<AppEnv>
   })
 }
 
-/** The channel owner: API keys, Twitch connections, and who has access. */
-export const ownerOnly = requireTenantRole('streamer')
-/** Owner and managers: personality, AI and budget settings, playground, activity log. */
-export const editors = requireTenantRole('streamer', 'manager')
-/** Everyone with access, including read-only moderators. */
-export const anyMember = requireTenantRole('streamer', 'manager', 'moderator')
+/** The channel owner: who has access, and transferring the channel. */
+export const ownerOnly = requireTenant({ owner: true })
+/** Owner, and delegates given this permission. */
+export const allowedTo = (permission: Permission) => requireTenant({ anyOf: [permission] })
+/** Owner, and delegates given any of these permissions. */
+export const anyAllowed = (...permissions: Permission[]) => requireTenant({ anyOf: permissions })
+/** Everyone with access, including delegates with no permissions (read-only). */
+export const anyMember = requireTenant({ member: true })
 
 export async function audit(
   tx: Pick<typeof db, 'insert'>,

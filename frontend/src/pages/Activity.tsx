@@ -1,7 +1,7 @@
 import { History } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Card, EmptyState, PageHeader } from '../components/ui'
-import { api, fullTime, roleLabel, timeAgo, type Role } from '../lib/api'
+import { api, fullTime, permissionLabel, roleLabel, timeAgo, type Permission, type Role } from '../lib/api'
 import { useTenantPath } from '../lib/auth'
 
 interface AuditEntry {
@@ -26,7 +26,11 @@ const labels: Record<string, string> = {
   'member.granted': 'Access granted',
   'member.grant_cancelled': 'Pending access cancelled',
   'member.joined': 'Joined the channel',
-  'member.role_changed': 'Role changed',
+  'member.role_changed': 'Access changed',
+  'role.created': 'Custom role created',
+  'role.updated': 'Custom role changed',
+  'role.deleted': 'Custom role deleted',
+  'channel.transferred': 'Ownership transferred',
   'member.removed': 'Access removed',
   'member.left': 'Left the channel',
   'channel.created': 'Channel created',
@@ -39,10 +43,15 @@ function summary(e: AuditEntry): string | null {
   if (e.action.startsWith('twitch.')) return [d.kind === 'bot' ? 'Chatbot' : 'Channel', d.login].filter(Boolean).join(' · ')
   if (e.action.startsWith('credential.')) return String(d.provider ?? '')
   const role = (r: unknown) => roleLabel[r as Role] ?? String(r ?? '')
-  if (e.action === 'member.granted') return `${d.email} · ${role(d.role)}${d.pending ? ' · waiting for sign-up' : ''}`
+  // Access is a custom role's name, or a list of permissions.
+  const access = (a: unknown) =>
+    Array.isArray(a) ? (a.length ? a.map((p) => permissionLabel[p as Permission]?.name ?? p).join(', ') : 'View only') : String(a ?? '')
+  const granted = (x: Record<string, unknown>) => (x.team_role ? String(x.team_role) : 'permissions' in x ? access(x.permissions) : role(x.role))
+  if (e.action === 'member.granted') return `${d.email} · ${granted(d)}${d.pending ? ' · waiting for sign-up' : ''}`
   if (e.action === 'member.grant_cancelled') return String(d.email ?? '')
-  if (e.action === 'member.joined') return role(d.role)
-  if (e.action === 'member.role_changed') return `${d.name} · ${role(d.from)} → ${role(d.to)}`
+  if (e.action === 'member.joined') return granted(d)
+  if (e.action === 'member.role_changed') return `${d.name} · ${access(d.from)} → ${access(d.to)}`
+  if (e.action.startsWith('role.')) return [d.name, Array.isArray(d.permissions) ? access(d.permissions) : null].filter(Boolean).join(' · ')
   if (e.action === 'member.removed') return String(d.name ?? '')
   if (e.action === 'ai_settings.updated') return `${d.provider} · ${d.model}`
   if (e.action === 'budget.updated') {

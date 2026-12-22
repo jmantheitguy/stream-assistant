@@ -23,7 +23,7 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 | Services | One app service plus Postgres | Meets the MVP's load with the lowest cost and fewest moving parts. Redis or workers only when measurements justify them. |
 | Server stack | Bun, Hono, Drizzle ORM, postgres.js, TypeScript | One language with the dashboard; Bun starts fast and idles at about 50 MB, which keeps a small Railway container cheap. Drizzle generates plain SQL migrations. |
 | Authentication | [Better Auth](https://www.better-auth.com) with email and password; public sign-up disabled | Maintained library for users, password hashing, and sessions, including Sign in with Twitch. Custom `/api/auth/setup`, `/login`, and `/logout` wrap it to add the setup token, rate limits, audit entries, and the dashboard's response shape; Better Auth's own sign-in, sign-up, and sign-out endpoints are disabled. |
-| Delegate access | Like StreamElements managers: every account is its own and may own one channel; owners grant others access by email as manager (edits settings) or moderator (reads). | One login can run several channels from a switcher. Keys, Twitch connections, and access stay with the owner. The server's own AI keys only pay for channels a platform admin owns, so new channels bring their own. |
+| Delegate access | Like StreamElements managers: every account is its own and may own one channel; owners grant others access by email with a set of permissions (Manager and Moderator are starting points) or a custom role. | One login can run several channels from a switcher. Keys, Twitch connections, and access stay with the owner. The server's own AI keys only pay for channels a platform admin owns, so new channels bring their own. |
 | Sessions | Better Auth sessions in Postgres, signed HttpOnly SameSite=Lax cookie plus CSRF header | Revocable on logout, nothing secret reachable from JavaScript. The CSRF token is an HMAC of the session token, so nothing extra is stored. |
 | Passwords | scrypt (Better Auth default) | Memory-hard and OWASP-listed. |
 | Secret storage | AES-256-GCM with `ENCRYPTION_KEY` | Provider keys and Twitch tokens are encrypted at rest; the key lives only in Railway variables. |
@@ -34,7 +34,7 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 | Desktop framework | Tauri 2 (Rust core, system WebView), evaluated in Phase 4 | Far smaller memory and disk footprint than Electron; whisper.cpp and OBS WebSocket bind naturally from Rust. |
 | Twitch chat transport | EventSub over WebSocket from the app, one connection per channel with replies on, using the bot's token | No public webhook endpoint or secret rotation needed for one instance; conduits later for scale. Replies go out through Helix as the bot, threaded under the message they answer. |
 | Stream context | Title, category, and uptime from Helix, cached for a minute, sent as JSON in the user message | The developer prompt stays identical between requests for caching, and the streamer-set title stays data. |
-| Stream changes from chat | `@bot title …`, `@bot category …`, and `@bot clip`, parsed without the AI, for the broadcaster and (by default) moderators by Twitch badge | Predictable commands run deterministically and cost nothing; a reply reports success only after Twitch's API confirms; for a clip, after `GET /clips` finds it, since Twitch makes clips in the background. Natural-language actions wait for tool calling in Phase 6. |
+| Stream changes from chat | `@bot title …`, `@bot category …`, and `@bot clip`, parsed without the AI, allowed per command by a rule (see Permissions) | Predictable commands run deterministically and cost nothing; a reply reports success only after Twitch's API confirms; for a clip, after `GET /clips` finds it, since Twitch makes clips in the background. Natural-language actions wait for tool calling in Phase 6. |
 | Chat engagement | Always answer mentions and replies to the bot; join in on a set share (default 5%) of other messages; channel and per-viewer cooldowns; at most 3 replies waiting; skip ignored users, `!commands`, Shared Chat partners, and messages over 30 s old | Keeps the bot useful without flooding chat, including after a reconnect. Chat stays JSON data in the prompt, so viewers cannot rewrite instructions. |
 
 ## Repository layout
@@ -60,8 +60,9 @@ Every streamer-owned table has `tenant_id`, and every query filters on it. Acces
 | --- | --- |
 | `tenants` | A streamer's channel workspace. |
 | `user`, `account`, `session`, `verification` | Better Auth's tables: dashboard accounts (`is_platform_admin` added), password hashes, and login sessions. |
-| `memberships` | Each user's role per tenant: `streamer` (owner), `manager`, or `moderator`. An account owns at most one tenant and can be a delegate in any number. |
-| `invites` | Access granted to an email with no account yet: role, a hash of the sign-up link's token, 14-day expiry. Claimed when that email signs up or signs in. |
+| `memberships` | Each user's access per tenant: `streamer` (owner) or a delegate with its own permission list or a custom role (`team_role_id`, which then sets the permissions). `role` is `manager` when a delegate can change anything, else `moderator`. An account owns at most one tenant and can be a delegate in any number. |
+| `team_roles` | Custom roles per tenant: a name, dashboard permissions, and Twitch usernames used by chat command rules. |
+| `invites` | Access granted to an email with no account yet: permissions or a custom role, a hash of the sign-up link's token, 14-day expiry. Claimed when that email signs up or signs in. |
 | `personalities` | Name, persona, lore, style, humor, length, language, phrases, boundaries, knowledge, pronunciations. |
 | `ai_settings` | Provider, model, fallback, max output and input tokens, reasoning effort, timeout, retries, context size. |
 | `budget_settings` | Monthly and daily caps, hourly request limit, chat cutoff percentage. |
@@ -70,7 +71,7 @@ Every streamer-owned table has `tenant_id`, and every query filters on it. Acces
 | `ai_requests` | One row per AI interaction: reservation, provider-reported tokens, cost, latency, attempts, errors. |
 | `budget_alerts` | Records each 50/75/90/100% threshold once per month. |
 | `chat_messages` | Playground and live Twitch chat, flagged `is_simulated`. Live rows carry Twitch's message ID (unique per channel, so redeliveries and the bot's own echoed replies are handled once) and, for a reply Twitch refused, why. |
-| `chat_settings` | Live chat on/off, pause, answering mentions, chance of unprompted replies, channel and per-viewer cooldowns, ignored users, whether moderators may change the title and category. |
+| `chat_settings` | Live chat on/off, pause, answering mentions, chance of unprompted replies, channel and per-viewer cooldowns, ignored users, and `access`: who may use each chat command (see Permissions). |
 | `twitch_connections` | Broadcaster and bot accounts, encrypted tokens, scopes, validity. |
 | `oauth_states` | Pending Twitch authorizations: single use, ten-minute expiry, bound to the login session. |
 | `audit_logs` | Configuration and security events with actor and IP. |
@@ -89,26 +90,43 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 | `POST /auth/password` | signed in | Change password; needs the current one, signs out other devices, and emails a notice. |
 | `POST /auth/twitch/sign-in`, `POST /auth/twitch/link`, `DELETE /auth/twitch` | public / signed in | Sign in with Twitch. Works only for an account that linked Twitch from its Account page: it never creates accounts or links by matching email. Twitch tokens are not stored. Better Auth finishes the flow at `/auth/callback/twitch`. |
 | `POST /auth/forgot-password`, `POST /auth/reset-password` | public | Email a one-hour, single-use reset link (same answer for unknown emails; 5 per address per hour), then set the new password and sign out every device. Tokens are stored hashed. Off without `RESEND_API_KEY`; `bun src/reset-link.ts <email>` prints a link instead. |
-| `GET /tenants/{id}/members`, `POST .../delegates`, `DELETE .../delegates/pending/{id}`, `PATCH|DELETE .../members/{user}` | owner | Who has access; grant by email (immediate for existing accounts, else a sign-up link; both emailed when email is on); change roles; remove. |
+| `GET /tenants/{id}/members`, `POST .../delegates`, `DELETE .../delegates/pending/{id}`, `PATCH|DELETE .../members/{user}` | owner | Who has access; grant by email (immediate for existing accounts, else a sign-up link; both emailed when email is on); change permissions or role; remove. |
+| `GET|POST /tenants/{id}/roles`, `PUT|DELETE .../roles/{role}` | owner | Custom roles. Edits apply to holders on their next request; deleting one leaves its holders view-only and removes it from chat rules. |
 | `POST /tenants/{id}/transfer` | owner | Hand the channel, with its keys and Twitch connections, to a delegate who owns no channel; needs the owner's password. The old owner becomes a manager. |
-| `POST /tenants/{id}/leave` | manager, moderator | Give up your own access. |
+| `POST /tenants/{id}/leave` | delegate | Give up your own access. |
 | `POST /channels` | signed in | Create the channel you own (one per account). |
 | `GET /invites/{token}`, `POST .../accept`, `POST .../accept-new` | public / signed in | Sign-up link: create the account for the invited email, or join with it. |
-| `GET /tenants/{id}/ai-status` | moderator | Whether replies can run, without key details. |
-| `GET|PUT /tenants/{id}/personality` | moderator reads, streamer writes | Personality. |
-| `GET|PUT /tenants/{id}/ai-settings`, `POST .../ai-settings/test` | streamer | Model settings; test checks key and model access. |
-| `GET|PUT /tenants/{id}/budget` | moderator reads, streamer writes | Spending limits; changes are audited with before and after values. |
-| `GET /tenants/{id}/providers`, `GET .../model-prices` | moderator | Registered providers with enabled flag; stored prices. |
-| `GET /tenants/{id}/credentials`, `PUT|DELETE .../credentials/{provider}` | streamer | Key status and hint; store (verified first) or remove. |
-| `POST|GET|DELETE /tenants/{id}/playground/messages` | streamer | Simulated chat with real AI replies and per-request usage. |
-| `GET /tenants/{id}/usage/summary`, `GET .../usage/requests` | moderator | Totals, 30-day series, projections, request log. |
-| `GET /tenants/{id}/audit-logs` | streamer | Activity log. |
-| `GET /tenants/{id}/twitch` | moderator | Both Twitch connections' status. |
-| `POST /tenants/{id}/twitch/{broadcaster|bot}/connect` | streamer | Returns the Twitch authorize URL. |
+| `GET /tenants/{id}/ai-status` | member | Whether replies can run, without key details. |
+| `GET|PUT /tenants/{id}/personality` | member reads, `personality` writes | Personality. |
+| `GET|PUT /tenants/{id}/ai-settings`, `POST .../ai-settings/test` | `ai_budget` or `api_keys` reads and tests, `ai_budget` writes | Model settings; test checks key and model access. |
+| `GET|PUT /tenants/{id}/budget` | member reads, `ai_budget` writes | Spending limits; changes are audited with before and after values. |
+| `GET /tenants/{id}/providers`, `GET .../model-prices` | member | Registered providers with enabled flag; stored prices. |
+| `GET /tenants/{id}/credentials`, `PUT|DELETE .../credentials/{provider}` | `ai_budget` or `api_keys` reads, `api_keys` writes | Key status and hint; store (verified first) or remove. |
+| `POST|GET|DELETE /tenants/{id}/playground/messages` | `playground` | Simulated chat with real AI replies and per-request usage. |
+| `GET /tenants/{id}/usage/summary`, `GET .../usage/requests` | member | Totals, 30-day series, projections, request log. |
+| `GET /tenants/{id}/audit-logs` | `activity` | Activity log. |
+| `GET /tenants/{id}/twitch` | member | Both Twitch connections' status. |
+| `POST /tenants/{id}/twitch/{broadcaster|bot}/connect` | `twitch` | Returns the Twitch authorize URL. |
 | `GET /twitch/callback` | signed in, same session | OAuth redirect target. |
-| `GET /tenants/{id}/chat`, `GET .../chat/recent` | moderator | Live chat state (from missing accounts through connected), settings, and the latest messages. |
-| `PUT /tenants/{id}/chat`, `POST .../chat/pause`, `POST .../chat/resume` | manager | Turn replies on or off, change engagement settings, pause for some minutes. |
-| `POST .../twitch/{kind}/check`, `DELETE .../twitch/{kind}` | streamer | Validate now; disconnect and revoke. |
+| `GET /tenants/{id}/chat`, `GET .../chat/recent` | member | Live chat state (from missing accounts through connected), settings with command rules, custom role names, and the latest messages. |
+| `PUT /tenants/{id}/chat`, `POST .../chat/pause`, `POST .../chat/resume` | `live_chat` | Turn replies on or off, change engagement settings and command rules, pause for some minutes. |
+| `POST .../twitch/{kind}/check`, `DELETE .../twitch/{kind}` | `twitch` | Validate now; disconnect and revoke. |
+
+## Permissions
+
+Defined in `server/src/permissions.ts`. Owners can do everything; platform admins can too, for support. Managing the team, custom roles, and transfer stays with the owner, so nobody can give themselves more access.
+
+| Permission | Lets a delegate change |
+| --- | --- |
+| `personality` | The personality. |
+| `ai_budget` | Model settings and spending limits. |
+| `playground` | The chat playground. |
+| `live_chat` | Replies on or off, pausing, reply settings, and chat command rules. |
+| `activity` | Reading the activity log. |
+| `api_keys` | Provider API keys. |
+| `twitch` | Twitch connections. |
+
+Chat commands (`replies`, `title`, `category`, `clip`) each have a rule: a Twitch audience (`broadcaster`, `moderator`, `vip`, `subscriber`, `everyone`, each including the narrower ones, judged by the message's badges) plus custom roles. A command can follow a group's rule instead of its own; the default `stream` group (moderators) holds title, category, and clip, and replies are open to everyone. A custom role in a rule covers its Twitch usernames and the linked Twitch accounts of members who hold it. The broadcaster can always use every command.
 
 ## Desktop companion protocol (Phase 4)
 

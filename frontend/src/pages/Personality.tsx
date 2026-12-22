@@ -54,7 +54,8 @@ const humorWords = ['Serious', 'Serious', 'Dry', 'Dry', 'Light', 'Balanced', 'Pl
 
 export default function PersonalityPage() {
   const path = useTenantPath()
-  const { canEdit } = useAuth()
+  const { can } = useAuth()
+  const canEdit = can('personality')
   const [form, setForm] = useState<Form | null>(null)
   const [saved, setSaved] = useState<Form | null>(null)
   const [message, setMessage] = useState<string | undefined>()
@@ -105,10 +106,10 @@ export default function PersonalityPage() {
       />
       {!canEdit && (
         <div className="mb-6">
-          <Notice>You’re viewing as a moderator. Only the owner and managers can change the personality.</Notice>
+          <Notice>You can see the personality but not change it. The channel owner can give you Personality access.</Notice>
         </div>
       )}
-      {/* A disabled fieldset makes every field read-only for moderators. */}
+      {/* A disabled fieldset makes every field read-only without the permission. */}
       <fieldset disabled={!canEdit} className="grid min-w-0 gap-6 lg:grid-cols-2">
         <Card title="Identity" description="The basics viewers will notice first.">
           <div className="space-y-4">

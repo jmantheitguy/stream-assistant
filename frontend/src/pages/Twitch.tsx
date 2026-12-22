@@ -49,7 +49,8 @@ function StatusLine({ c }: { c: Connection }) {
 
 export default function TwitchPage() {
   const path = useTenantPath()
-  const { isOwner: isStreamer } = useAuth()
+  const { can } = useAuth()
+  const canConnect = can('twitch')
   const [params, setParams] = useSearchParams()
   const [status, setStatus] = useState<TwitchStatus | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -141,7 +142,7 @@ export default function TwitchPage() {
                 )}
                 {c.problem && <div className="mt-3"><Notice tone="warn">{c.problem}</Notice></div>}
               </div>
-              {isStreamer && (
+              {canConnect && (
                 <div className="flex flex-wrap gap-2 border-t border-line px-5 py-4">
                   {!c.connected || c.needs_reconnect ? (
                     <button
