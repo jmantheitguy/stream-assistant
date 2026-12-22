@@ -260,21 +260,22 @@ export function ChatSettingsCard() {
             <div className="space-y-3 rounded-lg border border-line px-4 py-3.5">
               <div className="flex items-start justify-between gap-6">
                 <div>
-                  <p className="text-[13px] font-medium">Change the title and category from chat</p>
+                  <p className="text-[13px] font-medium">Change the title and category, and make clips, from chat</p>
                   <p className="mt-0.5 text-xs text-muted">
                     You can always do this. Turn this on to let your Twitch moderators do it too. Viewers never can.
                   </p>
                 </div>
-                <Switch label="Let moderators change the title and category" checked={modsEdit} onChange={setModsEdit} disabled={!canEdit} />
+                <Switch label="Let moderators change the title and category and make clips" checked={modsEdit} onChange={setModsEdit} disabled={!canEdit} />
               </div>
               <ul className="space-y-1 font-mono text-[12px] text-text/90">
                 <li>@{status.bot_login ?? 'yourbot'} title Road to 100 followers</li>
                 <li>@{status.bot_login ?? 'yourbot'} category Just Chatting</li>
+                <li>@{status.bot_login ?? 'yourbot'} clip</li>
               </ul>
-              <p className="text-xs text-muted">Leave the text off to see the current one. The bot confirms in chat once Twitch accepts the change.</p>
+              <p className="text-xs text-muted">Leave the text off a title or category to see the current one. The bot confirms in chat once Twitch accepts the change, and posts each clip’s link once Twitch has made it. Clips work while you’re live.</p>
               {status.channel_login && !status.can_edit_stream && (
                 <Notice tone="warn">
-                  Reconnect your channel account above to allow this. Twitch needs one more permission to change your title and category.
+                  Reconnect your channel account above to allow this. Twitch needs more permissions to change your title and category and make clips.
                 </Notice>
               )}
             </div>

@@ -64,8 +64,8 @@ async function status(tenantId: string) {
     },
     // What the bot knows about the stream, when the channel account is connected.
     stream: state === 'unavailable' || state === 'needs_accounts' ? null : await streamInfo(tenantId),
-    // The channel account needs channel:manage:broadcast for title and category commands.
-    can_edit_stream: !!broadcaster && !broadcaster.invalidReason && broadcaster.scopes.includes('channel:manage:broadcast'),
+    // The channel account needs extra permissions for the title, category, and clip commands.
+    can_edit_stream: !!broadcaster && !broadcaster.invalidReason && oauth.STREAM_COMMAND_SCOPES.every((x) => broadcaster.scopes.includes(x)),
   }
 }
 

@@ -26,6 +26,11 @@ let channel = { title: 'Speedrunning until I beat my PB', game_id: '1', game_nam
 let live: { started_at: string; viewer_count: number } | null = null
 let patches: { url: string; body: unknown; auth: string | null }[] = []
 let patchStatus = 204
+// Clips: what Twitch does with a create request, and after how many checks the clip exists.
+let clipCreates = 0
+let clipStatus = 202
+let clipReadyAfter = 2 // checks; Infinity: never finishes
+let clipChecks = 0
 const CATEGORIES = [{ id: '509658', name: 'Just Chatting' }, { id: '1', name: 'Celeste' }, { id: '33214', name: 'Fortnite' }]
 
 beforeEach(() => {
@@ -40,6 +45,10 @@ beforeEach(() => {
   live = null
   patches = []
   patchStatus = 204
+  clipCreates = 0
+  clipStatus = 202
+  clipReadyAfter = 2
+  clipChecks = 0
   resetPacing()
   forgetStreamInfo()
   Object.assign(chatbotDeps, { now: () => clock, random: () => 0.99, sleep: async () => undefined })
@@ -74,6 +83,16 @@ beforeEach(() => {
         return new Response(null, { status: 204 })
       }
       return Response.json({ data: [{ broadcaster_id: 'b1', ...channel }] })
+    }
+    if (url === 'https://api.twitch.tv/helix/clips?broadcaster_id=b1' && init?.method === 'POST') {
+      clipCreates++
+      if (clipStatus !== 202) return Response.json({ message: 'Clipping is not possible for an offline channel.' }, { status: clipStatus })
+      expect(auth).toBe('Bearer broadcaster-token')
+      return Response.json({ data: [{ id: `Clip${clipCreates}`, edit_url: `https://clips.twitch.tv/Clip${clipCreates}/edit` }] }, { status: 202 })
+    }
+    if (url.startsWith('https://api.twitch.tv/helix/clips?id=')) {
+      const id = url.split('id=')[1]!
+      return Response.json({ data: ++clipChecks > clipReadyAfter ? [{ id, url: `https://clips.twitch.tv/${id}` }] : [] })
     }
     if (url === 'https://api.twitch.tv/helix/streams?user_id=b1&type=live') return Response.json({ data: live ? [{ type: 'live', ...live }] : [] })
     if (url.startsWith('https://api.twitch.tv/helix/games?name=')) {
@@ -434,4 +453,60 @@ test('commands work while replies are paused, and the dashboard shows the stream
   expect(await handle(ctx, msg('@mybot hi', 'viewer2'))).toBe('stored')
   const status = await s.getJson(s.path('/chat'))
   expect(status).toMatchObject({ can_edit_stream: true, stream: { title: 'Speedrunning until I beat my PB', category: 'Just Chatting', live: false } })
+})
+
+test('the streamer and mods make clips; the bot links one only after Twitch finishes it', async () => {
+  const { s, ctx } = await liveChannel()
+  live = { started_at: new Date(clock - 3_600_000).toISOString(), viewer_count: 12 }
+  expect(await handle(ctx, msg('@mybot clip', 'modsam', mod))).toBe('stream_command')
+  expect(clipCreates).toBe(1)
+  expect(clipChecks).toBe(3) // two misses while Twitch was still making it, then found
+  expect(sent.at(-1)).toMatchObject({ sender_id: 'bot1', message: 'Clip made: https://clips.twitch.tv/Clip1' })
+  expect(prompts).toEqual([]) // no AI request
+
+  // "clip that!" right after makes no second clip.
+  clock += 10_000
+  await handle(ctx, msg('@mybot clip that!', 'ownerchan', { chatter_user_id: 'b1' }))
+  expect(clipCreates).toBe(1)
+  expect(sent.at(-1)!.message).toBe('A clip was just made. Give it a few seconds before the next one.')
+  clock += 25_000
+  await handle(ctx, msg('@mybot clip', 'ownerchan', { chatter_user_id: 'b1' }))
+  expect(clipCreates).toBe(2)
+
+  // A viewer asking is an ordinary mention.
+  clock += 60_000
+  expect(await handle(ctx, msg('@mybot clip', 'viewer1'))).toBe('queued')
+  expect(clipCreates).toBe(2)
+
+  const clips = await db.select({ details: schema.auditLogs.details }).from(schema.auditLogs).where(and(eq(schema.auditLogs.tenantId, s.tenantId), eq(schema.auditLogs.action, 'stream.clip_created')))
+  expect(clips.map((c) => c.details)).toEqual([
+    { clip_id: 'Clip1', url: 'https://clips.twitch.tv/Clip1', by: 'modsam', via: 'chat' },
+    { clip_id: 'Clip2', url: 'https://clips.twitch.tv/Clip2', by: 'ownerchan', via: 'chat' },
+  ])
+})
+
+test('clips report why they failed instead of a link', async () => {
+  const { ctx } = await liveChannel()
+  // Offline: no request to Twitch at all.
+  await handle(ctx, msg('@mybot clip', 'modsam', mod))
+  expect(sent.at(-1)!.message).toBe('Clips only work while the stream is live.')
+  expect(clipCreates).toBe(0)
+
+  live = { started_at: new Date(clock).toISOString(), viewer_count: 1 }
+  forgetStreamInfo()
+  clipReadyAfter = Infinity
+  await handle(ctx, msg('@mybot clip', 'modsam', mod))
+  expect(sent.at(-1)!.message).toBe('Twitch started the clip but didn’t finish it. Try again in a moment.')
+  expect(clipChecks).toBe(8)
+
+  // Twitch refuses (offline per Twitch, or clips turned off); the cooldown is not spent.
+  clock += 31_000
+  clipStatus = 404
+  await handle(ctx, msg('@mybot clip', 'modsam', mod))
+  expect(sent.at(-1)!.message).toBe('Twitch couldn’t make a clip. The stream needs to be live with clips turned on.')
+  // An old connection without clips:edit.
+  clipStatus = 401
+  await handle(ctx, msg('@mybot clip', 'modsam', mod))
+  expect(sent.at(-1)!.message).toContain('needs to reconnect their channel account')
+  expect(await db.select().from(schema.auditLogs).where(eq(schema.auditLogs.action, 'stream.clip_created'))).toEqual([])
 })

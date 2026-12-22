@@ -86,3 +86,21 @@ export async function sendChatMessage(token: string, broadcasterId: string, botI
   if (result?.is_sent) return { sent: true, messageId: String(result.message_id) }
   return { sent: false, reason: String(result?.drop_reason?.message ?? result?.drop_reason?.code ?? 'Twitch did not post the message').slice(0, 200) }
 }
+
+/**
+ * Starts a clip of the live stream and returns its ID. Twitch makes the clip in the
+ * background, so it is not real until getClip finds it. Needs clips:edit.
+ */
+export async function createClip(token: string, broadcasterId: string): Promise<string> {
+  const data = await helix(`/clips?broadcaster_id=${encodeURIComponent(broadcasterId)}`, token, undefined, 'POST')
+  const id = data.data?.[0]?.id
+  if (!id) throw new HelixError(502, 'Twitch did not return a clip ID')
+  return String(id)
+}
+
+/** The clip's public URL once Twitch has finished it, or null while it does not exist. */
+export async function getClip(token: string, clipId: string): Promise<string | null> {
+  const data = await helix(`/clips?id=${encodeURIComponent(clipId)}`, token)
+  const clip = data.data?.[0]
+  return clip ? String(clip.url ?? `https://clips.twitch.tv/${clipId}`) : null
+}

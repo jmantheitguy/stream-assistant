@@ -9,10 +9,10 @@ import { and, eq, isNull } from 'drizzle-orm'
 import { replyToChat } from '../ai/conversation'
 import { db, schema } from '../db'
 import { log } from '../log'
-import { HelixError, findCategory, getStreamInfo, sendChatMessage, subscribeToChat, updateChannel } from './api'
+import { HelixError, createClip, findCategory, getClip, getStreamInfo, sendChatMessage, subscribeToChat, updateChannel } from './api'
 import { EVENTSUB_URL, EventSubSocket, type Metadata, type SocketState } from './eventsub'
 import * as oauth from './oauth'
-import { forgetStreamInfo } from './stream'
+import { forgetStreamInfo, streamInfo } from './stream'
 
 /** Messages older than this when they would be answered are left alone. */
 export const STALE_MS = 30_000
@@ -63,8 +63,11 @@ interface Pace {
 export const chatbotDeps = { now: () => Date.now(), random: () => Math.random(), sleep: (ms: number) => Bun.sleep(ms), eventsubUrl: EVENTSUB_URL }
 
 const paces = new Map<string, Pace>()
-/** Forgets pacing, for tests. */
-export const resetPacing = () => paces.clear()
+/** Forgets pacing and clip cooldowns, for tests. */
+export const resetPacing = () => {
+  paces.clear()
+  lastClipAt.clear()
+}
 const paceFor = (tenantId: string) => {
   let p = paces.get(tenantId)
   if (!p) paces.set(tenantId, (p = { lastReplyAt: 0, lastSentAt: 0, userLastReplyAt: new Map(), pending: 0, chain: Promise.resolve() }))
@@ -79,16 +82,56 @@ export const mentionsBot = (ctx: ChatContext, e: ChatEvent) =>
 /** Twitch's title limit. */
 export const TITLE_MAX = 140
 
+/** One clip per channel this often, so a burst of "clip that" makes one clip. */
+export const CLIP_COOLDOWN_MS = 30_000
+/** How often, and how many times, to check that Twitch finished a clip (Twitch says ~15 s max). */
+export const CLIP_POLL = { everyMs: 2_000, tries: 8 }
+const lastClipAt = new Map<string, number>()
+
 export interface StreamCommand {
-  kind: 'title' | 'category'
-  value: string // empty: report the current one
+  kind: 'title' | 'category' | 'clip'
+  value: string // empty: report the current one (ignored for clips)
 }
 
-/** "@bot title New title", "@bot category Just Chatting" (or "game"). Must start with the mention. */
+/** "@bot title New title", "@bot category Just Chatting" (or "game"), "@bot clip". Must start with the mention. */
 export function parseStreamCommand(ctx: ChatContext, text: string): StreamCommand | null {
-  const m = /^@(\w+)[,:]?\s+(title|category|game)\b[,:]?\s*([\s\S]*)$/i.exec(text.trim())
+  const m = /^@(\w+)[,:]?\s+(title|category|game|clip)\b[,:!.]?\s*([\s\S]*)$/i.exec(text.trim())
   if (!m || m[1]!.toLowerCase() !== ctx.botLogin.toLowerCase()) return null
-  return { kind: m[2]!.toLowerCase() === 'title' ? 'title' : 'category', value: m[3]!.trim() }
+  const word = m[2]!.toLowerCase()
+  return { kind: word === 'title' || word === 'clip' ? word : 'category', value: m[3]!.trim() }
+}
+
+/** Makes a clip and waits until Twitch confirms it exists. */
+async function makeClip(ctx: ChatContext, e: ChatEvent): Promise<string> {
+  const now = chatbotDeps.now()
+  if (now - (lastClipAt.get(ctx.tenantId) ?? 0) < CLIP_COOLDOWN_MS) return 'A clip was just made. Give it a few seconds before the next one.'
+  const info = await streamInfo(ctx.tenantId)
+  if (info && !info.live) return 'Clips only work while the stream is live.'
+  lastClipAt.set(ctx.tenantId, now)
+  const token = await oauth.getAccessToken(ctx.tenantId, 'broadcaster')
+  let id: string
+  try {
+    id = await createClip(token, ctx.broadcasterId)
+  } catch (err) {
+    lastClipAt.delete(ctx.tenantId)
+    // Twitch answers 404 when the channel is offline or clips are turned off for it.
+    if (err instanceof HelixError && err.status === 404) return 'Twitch couldn’t make a clip. The stream needs to be live with clips turned on.'
+    throw err
+  }
+  for (let i = 0; i < CLIP_POLL.tries; i++) {
+    await chatbotDeps.sleep(CLIP_POLL.everyMs)
+    const url = await getClip(token, id)
+    if (url) {
+      await db.insert(schema.auditLogs).values({
+        action: 'stream.clip_created',
+        actorUserId: null,
+        tenantId: ctx.tenantId,
+        details: { clip_id: id, url, by: e.chatter_user_login, via: 'chat' },
+      })
+      return `Clip made: ${url}`
+    }
+  }
+  return 'Twitch started the clip but didn’t finish it. Try again in a moment.'
 }
 
 /** The streamer always; moderators unless the streamer turned that off. */
@@ -98,9 +141,10 @@ const mayEditStream = (ctx: ChatContext, e: ChatEvent, modsAllowed: boolean) =>
 
 const RECONNECT = 'I can’t change the stream yet. The streamer needs to reconnect their channel account on the Stream Assistant dashboard.'
 
-/** Runs a title or category command and returns what the bot should say. */
+/** Runs a title, category, or clip command and returns what the bot should say. */
 async function runStreamCommand(ctx: ChatContext, e: ChatEvent, cmd: StreamCommand): Promise<string> {
   try {
+    if (cmd.kind === 'clip') return await makeClip(ctx, e)
     const token = await oauth.getAccessToken(ctx.tenantId, 'broadcaster')
     if (!cmd.value) {
       const info = await getStreamInfo(token, ctx.broadcasterId)

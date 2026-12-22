@@ -34,7 +34,7 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 | Desktop framework | Tauri 2 (Rust core, system WebView), evaluated in Phase 4 | Far smaller memory and disk footprint than Electron; whisper.cpp and OBS WebSocket bind naturally from Rust. |
 | Twitch chat transport | EventSub over WebSocket from the app, one connection per channel with replies on, using the bot's token | No public webhook endpoint or secret rotation needed for one instance; conduits later for scale. Replies go out through Helix as the bot, threaded under the message they answer. |
 | Stream context | Title, category, and uptime from Helix, cached for a minute, sent as JSON in the user message | The developer prompt stays identical between requests for caching, and the streamer-set title stays data. |
-| Stream changes from chat | `@bot title …` and `@bot category …`, parsed without the AI, for the broadcaster and (by default) moderators by Twitch badge | Predictable commands run deterministically and cost nothing; a reply reports success only after Twitch's API confirms. Natural-language actions wait for tool calling in Phase 6. |
+| Stream changes from chat | `@bot title …`, `@bot category …`, and `@bot clip`, parsed without the AI, for the broadcaster and (by default) moderators by Twitch badge | Predictable commands run deterministically and cost nothing; a reply reports success only after Twitch's API confirms; for a clip, after `GET /clips` finds it, since Twitch makes clips in the background. Natural-language actions wait for tool calling in Phase 6. |
 | Chat engagement | Always answer mentions and replies to the bot; join in on a set share (default 5%) of other messages; channel and per-viewer cooldowns; at most 3 replies waiting; skip ignored users, `!commands`, Shared Chat partners, and messages over 30 s old | Keeps the bot useful without flooding chat, including after a reconnect. Chat stays JSON data in the prompt, so viewers cannot rewrite instructions. |
 
 ## Repository layout
@@ -163,7 +163,7 @@ Untrusted inputs are chat, transcriptions, external API responses, and AI-genera
 - [x] Twitch account connections (broadcaster and bot), pulled forward from Phase 3
 - [x] Backend rewritten in Bun + Hono with Better Auth, keeping the same API
 - [ ] Deploy to Railway (needs approval for the recurring cost)
-- [x] Phase 3: EventSub chat, chat replies, cooldowns and engagement policy, stream context, title and category changes from chat
+- [x] Phase 3: EventSub chat, chat replies, cooldowns and engagement policy, stream context, title and category changes and clips from chat
 - [x] Password reset and access emails (Resend), ownership transfer, Sign in with Twitch, Postgres rate limits, daily cleanup
 - [ ] Phase 4: Tauri companion, pairing, WSS protocol, tray, health reporting
 - [ ] Phase 5: whisper.cpp, wake word, push-to-talk, voice commands, local TTS

@@ -30,7 +30,7 @@ const copy: Record<Kind, { step: string; title: string; description: string; ico
   broadcaster: {
     step: 'Step 1',
     title: 'Your channel',
-    description: 'Sign in with the account you stream on. This lets your co-host into your chat and lets it read and change your title and category.',
+    description: 'Sign in with the account you stream on. This lets your co-host into your chat and lets it read and change your title and category and make clips.',
     icon: Radio,
   },
   bot: {
