@@ -1,0 +1,58 @@
+# Project status
+
+**The first milestone works locally but is not deployed.** You can sign in, edit the personality, chat in the playground, and see real tokens, latency, and cost. Two things remain: deploying to Railway, which needs approval for the recurring cost, and an OpenAI API key for real replies.
+
+Last updated: 2026-12-22.
+
+## Completed
+
+- Backend: FastAPI with async SQLAlchemy, Alembic migrations (run on deploy), JSON logs with secret redaction, health checks, and security headers.
+- Authentication: one-time setup token for the first admin, Argon2id passwords, server-side revocable sessions, CSRF tokens, login rate limiting, and tenant-scoped roles.
+- AI core:
+  - Provider abstraction with adapters for OpenAI (enabled), Anthropic, Gemini, Groq, xAI, OpenRouter, Ollama, and any OpenAI-compatible endpoint (all disabled).
+  - Personality-driven prompts with prompt-injection separation and a prohibited-phrase filter.
+  - Retries with backoff and a fallback provider.
+- Usage and budget:
+  - Provider-reported token accounting, covering cached, cache-write, and reasoning tokens.
+  - Costs computed from the `model_prices` table.
+  - Monthly and daily caps, an hourly request limit, and a chat cutoff that keeps streamer commands running.
+  - Concurrency-safe reservations and 50/75/90/100% alerts.
+- Twitch: OAuth connection for the broadcaster account (`channel:bot`) and the chatbot account (`user:read:chat`, `user:write:chat`, `user:bot`), with encrypted tokens, refresh, hourly validation, revocation, and a warning when both use the same account.
+- Dashboard: overview, personality editor, chat playground, usage and costs, AI and budget settings with encrypted key storage, Twitch connections, and an activity log. Simulated data is labeled.
+- Delivery: one Docker image, `railway.toml`, CI (lint, types, tests, build, dependency audit), and Dependabot.
+
+## In progress / next
+
+1. Deploy to Railway: a new project with an app service and Postgres. **Waiting on approval.**
+2. Set `OPENAI_API_KEY` (or save a key in the dashboard) and run a live reply to confirm caching parameters and usage parsing against the real API.
+3. Register a Twitch application and set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, then connect both accounts.
+4. Phase 3: EventSub chat over WebSocket, replies through the bot account, cooldowns, ignored users, and stream context.
+
+## Known issues
+
+- OpenAI prompt caching needs a stable prefix of at least 1,024 tokens. A typical personality prompt is shorter, so cached tokens will probably read 0 until the personality grows. The explicit breakpoint request has not run against the live API yet.
+- Only the OpenAI adapter has been checked against a real SDK. The other adapters follow their official docs but have not run against live APIs.
+- The login rate limiter and Twitch token validator assume a single backend instance.
+- Twitch callbacks require being signed in in the same browser session that started the connection.
+
+## Test results
+
+- Backend: 23 tests pass against Postgres 17. They cover cost math for each provider's usage format, concurrent budget reservations (verified to fail without the row lock), the chat cutoff, alert thresholds, retries and billing of failed attempts, prompt-injection separation, prohibited phrases, tenant isolation, roles, CSRF, session revocation, and the Twitch OAuth state, scope, and encryption rules.
+- Lint and types: ruff and mypy are clean; oxlint has no errors.
+- Dependencies: no known vulnerabilities found by pip-audit or npm audit.
+- Container: builds, migrates a fresh database on boot, and serves the dashboard and API.
+
+## Deployment status
+
+Not deployed. `railway.toml` sets the Dockerfile build, `/api/health/ready` health check, and restart-on-failure policy. Required variables: `DATABASE_URL` (reference the Postgres service), `ENCRYPTION_KEY`, `SETUP_TOKEN`, `PUBLIC_BASE_URL`, and optionally `OPENAI_API_KEY`, `TWITCH_CLIENT_ID`, and `TWITCH_CLIENT_SECRET`.
+
+## Estimated operating costs
+
+| Item | Estimate per month | Basis |
+| --- | --- | --- |
+| AI (GPT-6 Luna) | about $2.00 | 15M input × $0.10/M + 1M output × $0.50/M, before any caching discount |
+| Railway app service | about $2–5 | One small always-on container, about 0.1 vCPU and 200 MB at idle |
+| Railway Postgres | about $1–3 | Small database and volume |
+| Railway plan | $5 | Hobby plan, which includes $5 of usage |
+
+These are planning numbers. The dashboard reports measured AI costs, and Railway's usage page reports measured infrastructure costs.

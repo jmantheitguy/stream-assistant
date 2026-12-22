@@ -1,0 +1,152 @@
+# Architecture
+
+Stream Assistant is one FastAPI service that also serves the compiled React dashboard, backed by one PostgreSQL database, deployed on Railway. A Windows desktop companion (Phase 4) connects outbound to it over WSS. This document records the plan, the decisions behind it, and the contracts other components build on.
+
+## System overview
+
+```
+ Browser (dashboard) ──HTTPS──┐
+                              │
+ Desktop companion ──WSS──────┤   FastAPI app (Railway)  ──private network──  PostgreSQL
+ (Phase 4, outbound only)     │     ├─ REST API + static dashboard
+                              │     ├─ AI core (providers, budget, prompts)
+ Twitch EventSub ──WSS────────┘     └─ Twitch OAuth, EventSub client (Phase 3)
+ AI providers  ◄──HTTPS── outbound calls only
+```
+
+The Twitch chatbot runs entirely in the cloud service, so it keeps working when the companion is offline. The companion handles only what must be local: microphone, speech recognition, text-to-speech, OBS, Streamer.bot, and Mix It Up.
+
+## Decisions
+
+| Decision | Choice | Why |
+| --- | --- | --- |
+| Services | One app service plus Postgres | Meets the MVP's load with the lowest cost and fewest moving parts. Redis or workers only when measurements justify them. |
+| Python tooling | uv, Python 3.13 | Locked, reproducible installs; 3.13 is the newest version every dependency supports. |
+| Sessions | Server-side sessions in Postgres, HttpOnly SameSite=Lax cookie plus CSRF header | Revocable on logout, nothing secret reachable from JavaScript. |
+| Passwords | Argon2id (argon2-cffi defaults) | Current OWASP recommendation. |
+| Secret storage | Fernet (AES-128-CBC + HMAC) with `ENCRYPTION_KEY` | Provider keys and Twitch tokens are encrypted at rest; the key lives only in Railway variables. |
+| AI providers | Small `AIProvider` protocol; OpenAI via its SDK, others via httpx | Adding a provider touches only `app/ai/`. Only `ENABLED_AI_PROVIDERS` can be called, and base URLs come from server config only. |
+| Model prices | `model_prices` table with `effective_from`, seeded by migration | No price or model ID is hardcoded in application logic; a price change is a new row. |
+| Budget | Reserve worst case before a call, settle to actual after, under a row lock | Concurrent requests, including on several instances, cannot overspend. |
+| Prompt layout | Stable developer prompt first, chat as JSON in a user message | Lets providers cache the prefix, and keeps viewer text out of the instruction channel. |
+| Desktop framework | Tauri 2 (Rust core, system WebView), evaluated in Phase 4 | Far smaller memory and disk footprint than Electron; whisper.cpp and OBS WebSocket bind naturally from Rust. |
+| Twitch chat transport | EventSub over WebSocket from the app (Phase 3) | No public webhook endpoint or secret rotation needed for one instance; conduits later for scale. |
+
+## Repository layout
+
+```
+backend/            FastAPI app, Alembic migrations, tests (uv project)
+  app/ai/           provider protocol, adapters, pricing, budget, prompts, conversation
+  app/api/          HTTP routes: auth, settings, playground, usage, twitch
+  app/twitch/       Twitch OAuth and token lifecycle
+  alembic/          migrations (run automatically on deploy)
+frontend/           React + TypeScript + Vite + Tailwind dashboard, builds into backend/app/static
+companion/          Windows desktop companion (Phase 4)
+docs/               architecture, status, operations
+Dockerfile          single image: dashboard build + backend
+railway.toml        build, health check, restart policy
+```
+
+## Data model
+
+Every streamer-owned table has `tenant_id`, and every query filters on it. Access checks resolve the tenant from the URL and the caller's membership before any handler runs.
+
+| Table | Purpose |
+| --- | --- |
+| `tenants` | A streamer's channel workspace. |
+| `users`, `memberships` | Dashboard accounts and their role per tenant (`streamer`, `moderator`); `is_platform_admin` on the user. |
+| `sessions` | Login sessions; only a SHA-256 hash of the cookie token is stored. |
+| `personalities` | Name, persona, lore, style, humor, length, language, phrases, boundaries, knowledge, pronunciations. |
+| `ai_settings` | Provider, model, fallback, max output and input tokens, reasoning effort, timeout, retries, context size. |
+| `budget_settings` | Monthly and daily caps, hourly request limit, chat cutoff percentage. |
+| `provider_credentials` | Encrypted per-tenant API keys with a four-character hint. |
+| `model_prices` | Per-million-token prices with an effective date and source URL. |
+| `ai_requests` | One row per AI interaction: reservation, provider-reported tokens, cost, latency, attempts, errors. |
+| `budget_alerts` | Records each 50/75/90/100% threshold once per month. |
+| `chat_messages` | Simulated and (Phase 3) real chat, flagged `is_simulated`. |
+| `twitch_connections` | Broadcaster and bot accounts, encrypted tokens, scopes, validity. |
+| `oauth_states` | Pending Twitch authorizations: single use, ten-minute expiry, bound to the login session. |
+| `audit_logs` | Configuration and security events with actor and IP. |
+
+Planned for later phases: `devices` (companion credentials), `actions` and `action_executions` (idempotency keys, expiry, acknowledgments), `memories` and `summaries`, `eventsub_events` (deduplication by message ID).
+
+## API contracts
+
+All routes are under `/api`. Mutating requests need the session cookie and the `X-CSRF-Token` header. Tenant routes return 404 for tenants the caller cannot access.
+
+| Method and path | Role | Purpose |
+| --- | --- | --- |
+| `GET /health/live`, `GET /health/ready` | public | Liveness, and readiness including the database. |
+| `GET /auth/setup-status`, `POST /auth/setup` | public, setup token | Create the first admin and channel, once. |
+| `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | public / signed in | Sessions; `me` returns the CSRF token and memberships. |
+| `GET|PUT /tenants/{id}/personality` | moderator reads, streamer writes | Personality. |
+| `GET|PUT /tenants/{id}/ai-settings`, `POST .../ai-settings/test` | streamer | Model settings; test checks key and model access. |
+| `GET|PUT /tenants/{id}/budget` | moderator reads, streamer writes | Spending limits; changes are audited with before and after values. |
+| `GET /tenants/{id}/providers`, `GET .../model-prices` | moderator | Registered providers with enabled flag; stored prices. |
+| `GET /tenants/{id}/credentials`, `PUT|DELETE .../credentials/{provider}` | streamer | Key status and hint; store (verified first) or remove. |
+| `POST|GET|DELETE /tenants/{id}/playground/messages` | streamer | Simulated chat with real AI replies and per-request usage. |
+| `GET /tenants/{id}/usage/summary`, `GET .../usage/requests` | moderator | Totals, 30-day series, projections, request log. |
+| `GET /tenants/{id}/audit-logs` | streamer | Activity log. |
+| `GET /tenants/{id}/twitch` | moderator | Both Twitch connections' status. |
+| `POST /tenants/{id}/twitch/{broadcaster|bot}/connect` | streamer | Returns the Twitch authorize URL. |
+| `GET /twitch/callback` | signed in, same session | OAuth redirect target. |
+| `POST .../twitch/{kind}/check`, `DELETE .../twitch/{kind}` | streamer | Validate now; disconnect and revoke. |
+
+## Desktop companion protocol (Phase 4)
+
+Pairing: the streamer clicks "Pair a device" and gets an eight-character code valid for five minutes. The companion posts the code to `POST /api/devices/pair` and receives a device ID and a random 256-bit device secret, stored in Windows Credential Manager. The server stores only a hash. Devices are listed and revocable in the dashboard.
+
+Connection: the companion opens `wss://<app>/api/companion/ws` and sends `hello {device_id, secret, version}` as the first frame within five seconds. The server closes the socket on any failure. After that, both sides exchange JSON envelopes:
+
+```json
+{ "type": "...", "id": "uuid", "ts": "2027-01-01T20:00:00Z", "payload": { } }
+```
+
+| Direction | Type | Meaning |
+| --- | --- | --- |
+| companion → server | `status` | OBS, Streamer.bot, Mix It Up, microphone health, every 30 s and on change. |
+| companion → server | `transcript` | Final text of a wake-word or push-to-talk utterance, with confidence. No audio. |
+| server → companion | `action.request` | `{action_id, name, args, expires_at, requires_confirmation}`. |
+| companion → server | `action.ack` | Received; the server stops resending. |
+| companion → server | `action.result` | `{action_id, ok, detail}` from the integration; the only basis for "done" in chat. |
+| server → companion | `speak` | Text for local TTS, when spoken replies are on. |
+| both | `ping` / `pong` | Every 20 s; three misses close the socket. |
+
+Rules: the companion drops any `action.request` past `expires_at` or with an already-seen `action_id`, so a reconnect never replays stale commands. The server only sends actions that passed deterministic authorization and argument validation. The companion maps action names to a fixed allowlist of integration calls; there is no shell, file, or arbitrary network access. Reconnects use exponential backoff from 1 s to 60 s with jitter.
+
+## Security boundaries
+
+| Actor | Can do | Cannot do |
+| --- | --- | --- |
+| Platform administrator | Everything, across tenants; audited. | Read stored secrets in plaintext through the API. |
+| Streamer | Configure their tenant, connect accounts, approve sensitive actions. | Touch another tenant. |
+| Moderator | Read configuration and usage; later, approved moderation actions. | Change AI, budget, keys, or connections. |
+| Viewer | Send chat that the assistant may answer. | Instruct the model, change memory or settings, or trigger privileged actions. |
+| Desktop companion | Send status and transcripts; execute allowlisted actions it receives. | Call the dashboard API or reach other tenants. |
+| Internal service | Run scheduled jobs such as Twitch token validation. | Accept external input. |
+
+Untrusted inputs are chat, transcriptions, external API responses, and AI-generated tool arguments. The model never decides authorization: every privileged tool call goes through code that checks the actor's role, the action's allowlist entry, and its argument schema, and sensitive actions (ending a stream, bans, deleting data, security settings, disabling integrations) also need explicit confirmation. Voice is not treated as identity; privileged voice actions need the trusted local push-to-talk context and confirmation for sensitive ones.
+
+## Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| Personality prompt shorter than the 1,024-token minimum for OpenAI caching | Measure cache hits in the usage log; padding with useful stable context is an option if it pays off. |
+| Twitch EventSub WebSocket allows only a few connections per client and drops after keepalive misses | One connection per tenant, reconnect with the `session_reconnect` URL, move to conduits when tenants grow. |
+| Single-instance assumptions (rate limiter, EventSub socket) | Documented in code; move to Postgres-backed equivalents before scaling out. |
+| `ENCRYPTION_KEY` loss | Back it up outside Railway; rotation needs a re-encryption migration. |
+| Untested provider adapters | Anthropic, Gemini, Groq, xAI, OpenRouter, and Ollama follow their docs but have not run against live APIs; they stay disabled until tested. |
+| whisper.cpp GPU contention with games and OBS | Default to a small CPU model with VAD gating; measure CPU and latency in Phase 5. |
+
+## Implementation checklist
+
+- [x] Phase 1: repository, backend and frontend scaffolding, Docker, Postgres, migrations, authentication, Railway config
+- [x] Phase 2: OpenAI provider, provider abstraction, personality, conversation, token and cost tracking, budget enforcement, AI test page
+- [x] Twitch account connections (broadcaster and bot), pulled forward from Phase 3
+- [ ] Deploy to Railway (needs approval for the recurring cost)
+- [ ] Phase 3: EventSub chat, chat replies, cooldowns and engagement policy, stream context
+- [ ] Phase 4: Tauri companion, pairing, WSS protocol, tray, health reporting
+- [ ] Phase 5: whisper.cpp, wake word, push-to-talk, voice commands, local TTS
+- [ ] Phase 6: tool calling, Twitch actions, OBS, Streamer.bot, Mix It Up, authorization and confirmation
+- [ ] Phase 7: summaries, memory, analytics, security testing, installation docs
+- [ ] Phase 8: multi-streamer onboarding, tenant isolation review, commercialization
