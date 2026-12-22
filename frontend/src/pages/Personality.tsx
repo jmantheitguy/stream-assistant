@@ -48,6 +48,8 @@ const fromForm = ({ preferred, prohibited, pronunciations, ...rest }: Form): Per
   ),
 })
 
+const LANGUAGES = ['English', 'Spanish', 'Portuguese', 'French', 'German', 'Italian', 'Dutch', 'Polish', 'Russian', 'Turkish', 'Arabic', 'Hindi', 'Japanese', 'Korean', 'Chinese']
+
 const humorWords = ['Serious', 'Serious', 'Dry', 'Dry', 'Light', 'Balanced', 'Playful', 'Playful', 'Silly', 'Silly', 'Chaotic']
 
 export default function PersonalityPage() {
@@ -105,7 +107,9 @@ export default function PersonalityPage() {
           <div className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <TextField label="Name" value={form.assistant_name} maxLength={50} required placeholder="Pixel" onChange={(e) => set('assistant_name', e.target.value)} />
-              <TextField label="Language" value={form.language} maxLength={50} required placeholder="English" onChange={(e) => set('language', e.target.value)} />
+              <SelectField label="Language" value={form.language} onChange={(e) => set('language', e.target.value)}>
+                {(LANGUAGES.includes(form.language) ? LANGUAGES : [form.language, ...LANGUAGES]).map((l) => <option key={l}>{l}</option>)}
+              </SelectField>
             </div>
             <TextArea label="Personality" rows={4} maxLength={4000} value={form.persona} placeholder="A cheerful robot sidekick who loves speedruns and roots for the streamer…" onChange={(e) => set('persona', e.target.value)} />
             <TextArea label="Background and lore" rows={3} maxLength={4000} value={form.lore} placeholder="Built in a garage in 2019, has a rivalry with the streamer’s cat…" onChange={(e) => set('lore', e.target.value)} />

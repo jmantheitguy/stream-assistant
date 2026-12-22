@@ -43,7 +43,7 @@ function CostChart({ daily }: { daily: UsageSummary['daily'] }) {
   const label = (d: string) => new Date(d + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
   return (
     <div>
-      <div className="relative flex h-44 gap-3">
+      <div className={`relative flex gap-3 ${max > 0 ? 'h-44' : 'h-28'}`}>
         <div className="flex w-12 flex-col justify-between text-right text-[11px] text-faint tabular-nums">
           <span>{max > 0 ? `$${top.toFixed(top < 1 ? 3 : 2)}` : ''}</span>
           <span>{max > 0 ? `$${(top / 2).toFixed(top < 1 ? 3 : 2)}` : ''}</span>

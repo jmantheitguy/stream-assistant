@@ -78,7 +78,7 @@ export default function Overview() {
         <Stat label="Spent today" value={usd(usage.today.cost_usd)} sub={usage.daily_cap_usd ? `Daily limit ${usd(usage.daily_cap_usd)}` : 'No daily limit'} />
         <Stat label="Left this month" value={usd(usage.remaining_month_usd)} sub={`${Math.round(pct)}% of ${usd(usage.monthly_cap_usd)} used`}>
           <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label="Monthly budget used">
-            <div className={cn('h-full rounded-full', pct >= 90 ? 'bg-red-400' : pct >= 75 ? 'bg-amber-400' : 'bg-accent')} style={{ width: `${Math.max(Math.min(pct, 100), pct > 0 ? 2 : 0)}%` }} />
+            <div className={cn('h-full rounded-full', pct >= 90 ? 'bg-red-400' : pct >= 75 ? 'bg-amber-400' : 'bg-accent')} style={{ width: `${Math.max(Math.min(pct, 100), 1.5)}%` }} />
           </div>
         </Stat>
       </div>
@@ -101,7 +101,7 @@ export default function Overview() {
               Send a test message in the playground to see replies, timing, and cost here.
             </EmptyState>
           ) : (
-            <ul className="divide-y divide-line">
+            <ul className="flex h-full flex-col divide-y divide-line">
               {recent.map((r) => (
                 <li key={r.id} className="flex min-h-12 items-center gap-3 py-2.5">
                   <Dot tone={r.status === 'succeeded' ? 'good' : isSetupError(r.error) ? 'warn' : r.status === 'failed' ? 'bad' : 'warn'} />
@@ -118,7 +118,7 @@ export default function Overview() {
                   </p>
                 </li>
               ))}
-              <li className="pt-3 text-xs text-faint">New requests appear here as your co-host replies.</li>
+              <li className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-xs text-faint"><MessagesSquare size={16} />New requests appear here as your co-host replies.</li>
             </ul>
           )}
         </Card>
