@@ -35,7 +35,7 @@ Last updated: 2026-12-22.
 1. Send a real password reset email from the sign-in page to confirm Resend delivery. Email is on, sending as `Stream Assistant <streambot@vtuberoffices.com>` through the Resend account and verified vtuberoffices.com domain shared with the Ticketing System.
 2. Check the usage page after a few live replies to confirm the token counts and costs match what OpenAI reports, and whether cached tokens appear once the personality prompt is long enough.
 3. Try `@bot title`, `@bot category`, and `@bot clip` on a live stream, and Sign in with Twitch after linking it from the Account page.
-4. Create a Discord application with a bot, add the redirect URL `/api/discord/callback`, turn on "Requires OAuth2 Code Grant" on its Bot page, and set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN`. Then add the bot to a test server and make a clip. The Discord flow has only run against a stand-in for Discord's API.
+4. Make a clip from chat with `@bot clip` while live and confirm it posts to the Discord clips channel. The bot is in the owner's Discord server, and a test message to the clips channel worked.
 
 ## Known issues
 
@@ -62,7 +62,7 @@ The app service's variables:
 - Set: `ENVIRONMENT=production`, `PORT=8000`, `DATABASE_URL` (a reference to Postgres), `PUBLIC_BASE_URL=https://streambot.vtuberoffices.com` (DNS in Cloudflare: a DNS-only CNAME to Railway plus its verification TXT record), `ENABLED_AI_PROVIDERS=openai`, and `LOG_LEVEL=info`.
 - Generated once by Railway and never shown: `ENCRYPTION_KEY`, `BETTER_AUTH_SECRET`, and `SETUP_TOKEN`. Keep `ENCRYPTION_KEY`; changing it makes saved API keys and Twitch tokens unreadable.
 - Set from the owner's accounts: `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` (a Twitch application of the Confidential client type, with both redirect URLs registered), `RESEND_API_KEY`, and `EMAIL_FROM`. The OpenAI key is connected, and live replies work in the owner's Twitch chat with both the channel and bot accounts connected.
-- Empty until the Discord application exists: `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN`. Discord clips stay hidden while they are empty.
+- Set from the owner's Discord application: `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN` (install link set to None, Requires OAuth2 Code Grant on, no privileged intents).
 
 ## Estimated operating costs
 
