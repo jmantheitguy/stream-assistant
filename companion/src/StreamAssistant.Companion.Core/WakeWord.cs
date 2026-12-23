@@ -40,10 +40,11 @@ public static partial class WakeWord
 
     static string? MatchAt(string transcript, MatchCollection words, int sentence, string target, int wakeWords)
     {
-        // Up to two fillers before it ("Hey", "Okay so").
+        // Up to two fillers before it ("Hey", "Okay so"), or false starts cut off mid-word ("S- Proto").
         for (var start = sentence; start <= Math.Min(sentence + 2, words.Count - 1); start++)
         {
-            if (start > sentence && !Fillers.Contains(Clean(words[start - 1].Value))) break;
+            var before = start > sentence ? words[start - 1].Value : "";
+            if (start > sentence && !Fillers.Contains(Clean(before)) && !before.EndsWith('-')) break;
             var joined = "";
             // The wake word may come out split ("Pro to") or as one word ("StreamAssistant").
             for (var end = start; end < Math.Min(words.Count, start + wakeWords + 1); end++)
