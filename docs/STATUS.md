@@ -32,11 +32,10 @@ Last updated: 2026-12-22.
 
 ## In progress / next
 
-1. Create a Resend account, verify a sending domain, and set `RESEND_API_KEY` and `EMAIL_FROM`. Then send a real reset email to confirm delivery.
-2. Set `OPENAI_API_KEY` (or save a key in the dashboard) and run a live reply to confirm caching parameters and usage parsing against the real API.
-3. Register a Twitch application with both redirect URLs (`/api/twitch/callback` and `/api/auth/callback/twitch`), set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, connect both accounts, turn on live chat, and try Sign in with Twitch. Live chat has only run against a local stand-in for Twitch's EventSub server, plus a real Twitch handshake with placeholder tokens.
-4. Channel accounts connected before this change must be reconnected once to grant `channel:manage:broadcast` and `clips:edit`, which title and category changes and clips need. Chat replies keep working without it.
-5. Create a Discord application with a bot, add the redirect URL `/api/discord/callback`, turn on "Requires OAuth2 Code Grant" on its Bot page, and set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN`. Then add the bot to a test server and make a clip. The Discord flow has only run against a stand-in for Discord's API.
+1. Send a real password reset email from the sign-in page to confirm Resend delivery. Email is on, sending as `Stream Assistant <streambot@vtuberoffices.com>` through the Resend account and verified vtuberoffices.com domain shared with the Ticketing System.
+2. Check the usage page after a few live replies to confirm the token counts and costs match what OpenAI reports, and whether cached tokens appear once the personality prompt is long enough.
+3. Try `@bot title`, `@bot category`, and `@bot clip` on a live stream, and Sign in with Twitch after linking it from the Account page.
+4. Create a Discord application with a bot, add the redirect URL `/api/discord/callback`, turn on "Requires OAuth2 Code Grant" on its Bot page, and set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN`. Then add the bot to a test server and make a clip. The Discord flow has only run against a stand-in for Discord's API.
 
 ## Known issues
 
@@ -62,7 +61,8 @@ Deployed on Railway in the project `stream-assistant` (production environment) a
 The app service's variables:
 - Set: `ENVIRONMENT=production`, `PORT=8000`, `DATABASE_URL` (a reference to Postgres), `PUBLIC_BASE_URL=https://streambot.vtuberoffices.com` (DNS in Cloudflare: a DNS-only CNAME to Railway plus its verification TXT record), `ENABLED_AI_PROVIDERS=openai`, and `LOG_LEVEL=info`.
 - Generated once by Railway and never shown: `ENCRYPTION_KEY`, `BETTER_AUTH_SECRET`, and `SETUP_TOKEN`. Keep `ENCRYPTION_KEY`; changing it makes saved API keys and Twitch tokens unreadable.
-- Empty until the accounts exist: `OPENAI_API_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, `RESEND_API_KEY`, and `EMAIL_FROM`. Each feature stays off while its values are empty.
+- Set from the owner's accounts: `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` (a Twitch application of the Confidential client type, with both redirect URLs registered), `RESEND_API_KEY`, and `EMAIL_FROM`. The OpenAI key is connected, and live replies work in the owner's Twitch chat with both the channel and bot accounts connected.
+- Empty until the Discord application exists: `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN`. Discord clips stay hidden while they are empty.
 
 ## Estimated operating costs
 
