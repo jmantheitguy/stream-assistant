@@ -27,7 +27,7 @@ function describe(s: ChatStatus): { tone: 'good' | 'warn' | 'bad' | 'neutral'; t
     case 'needs_reconnect':
       return { tone: 'warn', text: <>A Twitch account needs reconnecting. {twitchLink('Fix it')}</> }
     case 'off':
-      return { tone: 'neutral', text: `Off. Your co-host isn’t reading ${s.channel_login ? `#${s.channel_login}` : 'chat'}.` }
+      return { tone: 'neutral', text: `Off. Your Stream Assistant isn’t reading ${s.channel_login ? `#${s.channel_login}` : 'chat'}.` }
     case 'connecting':
       return { tone: 'warn', text: s.detail ? `Reconnecting to chat… (${s.detail})` : 'Connecting to chat…' }
     case 'error':
@@ -156,7 +156,7 @@ export function LiveChatCard({ className }: { className?: string }) {
           ready && (
             <p className="flex items-center gap-2 self-start rounded-lg border border-dashed border-line-strong px-3 py-2.5 text-xs text-muted">
               <MessagesSquare size={14} className="shrink-0 text-faint" />
-              Messages from your Twitch chat and your co-host’s replies show up here.
+              Messages from your Twitch chat and your Stream Assistant’s replies show up here.
             </p>
           )
         )}
@@ -176,7 +176,7 @@ const toSettings = (form: FormData, base: ChatSettings): ChatSettings => ({
     .filter(Boolean),
 })
 
-/** The Twitch page's reply settings: when the co-host speaks up, and who it ignores. */
+/** The Twitch page's reply settings: when Stream Assistant speaks up, and who it ignores. */
 export function ChatSettingsCard() {
   const path = useTenantPath()
   const { can } = useAuth()
@@ -216,7 +216,7 @@ export function ChatSettingsCard() {
   const s = status.settings
   return (
     <section id="chat-replies" className="scroll-mt-6">
-      <Card title="Chat replies" description="When your co-host speaks up in chat. Turn replies on or off from the overview.">
+      <Card title="Chat replies" description="When your Stream Assistant speaks up in chat. Turn replies on or off from the overview.">
         <form onSubmit={submit} className="space-y-5">
           <fieldset disabled={!canEdit} className="space-y-5">
             <div className="flex items-start justify-between gap-6">
@@ -297,7 +297,7 @@ const LEVEL_LABEL: Record<Level, string> = {
 }
 
 const COMMAND_INFO: Record<Command, { name: string; example: (bot: string) => string }> = {
-  replies: { name: 'Talk to the co-host', example: (bot) => `@${bot} how's the run going?` },
+  replies: { name: 'Talk to Stream Assistant', example: (bot) => `@${bot} how's the run going?` },
   title: { name: 'Change the title', example: (bot) => `@${bot} title Road to 100 followers` },
   category: { name: 'Change the category', example: (bot) => `@${bot} category Just Chatting` },
   clip: { name: 'Make a clip', example: (bot) => `@${bot} clip` },

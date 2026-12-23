@@ -1,6 +1,6 @@
 # Stream Assistant
 
-An AI co-host for Twitch streamers. It chats in your Twitch chat through its own bot account, follows a personality you configure, and keeps AI spending inside a budget you set. Later phases add a Windows companion for voice commands and OBS, Streamer.bot, and Mix It Up control.
+Stream Assistant is an AI assistant for Twitch streamers. It chats in your Twitch chat through its own bot account, follows a personality you configure, and keeps AI spending inside a budget you set. Later phases add a Windows companion for voice commands and OBS, Streamer.bot, and Mix It Up control.
 
 Status, test results, and costs are in [docs/STATUS.md](docs/STATUS.md). Design decisions and contracts are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

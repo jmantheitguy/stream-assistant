@@ -41,7 +41,7 @@ const PERMISSION_LABEL: Record<Permission, string> = {
   discord: 'the Discord clips channel',
 }
 const canDo = (p: Permission[]) =>
-  p.length ? `You can work on ${p.map((x) => PERMISSION_LABEL[x]).join(', ')}.` : 'You can see how the channel’s co-host is doing, without changing anything.'
+  p.length ? `You can work on ${p.map((x) => PERMISSION_LABEL[x]).join(', ')}.` : 'You can see how the channel’s Stream Assistant is doing, without changing anything.'
 
 // A delegate gets either a custom role or their own list of permissions. Ownership itself is
 // never delegated, and managing the team stays with the owner.

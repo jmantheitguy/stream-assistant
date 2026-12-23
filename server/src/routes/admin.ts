@@ -88,7 +88,7 @@ export const adminRoutes = new Hono<AppEnv>()
       message(
         body.email,
         `${actor.name} invited you to Stream Assistant`,
-        [`${actor.name} invited you to create a Stream Assistant account, an AI co-host for your Twitch chat.`, 'Create your account with this email to get started. The link expires in 14 days.'],
+        [`${actor.name} invited you to create a Stream Assistant account for your Twitch chat.`, 'Create your account with this email to get started. The link expires in 14 days.'],
         { label: 'Create your account', url },
         'If you were not expecting this, you can ignore it.',
       ),

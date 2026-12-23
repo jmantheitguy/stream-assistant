@@ -44,13 +44,13 @@ export default function NewChannelPage() {
           <h1 className="mt-4 text-xl font-semibold">Create your channel</h1>
           <p className="mt-1 text-sm text-muted">
             {standalone
-              ? 'Your account isn’t part of any channel yet. Set up your own co-host, or ask a streamer to give you access.'
-              : 'Set up a co-host for your own stream. You keep access to the channels you help with.'}
+              ? 'Your account isn’t part of any channel yet. Set up Stream Assistant for your own stream, or ask a streamer to give you access.'
+              : 'Set up Stream Assistant for your own stream. You keep access to the channels you help with.'}
           </p>
         </div>
         <form onSubmit={submit} className="space-y-4 rounded-xl border border-line bg-panel p-6">
           <TextField label="Channel name" name="name" required maxLength={100} hint="Your Twitch channel or brand name." />
-          <p className="text-xs text-muted">You’ll add your own OpenAI key before your co-host can reply.</p>
+          <p className="text-xs text-muted">You’ll add your own OpenAI key before your Stream Assistant can reply.</p>
           {error && <Notice tone="error">{error}</Notice>}
           <Button type="submit" className="w-full" disabled={busy}>
             {busy ? 'Creating…' : 'Create channel'}

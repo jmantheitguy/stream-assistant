@@ -100,7 +100,7 @@ export default function Playground() {
     <>
       <PageHeader
         title="Chat playground"
-        description="Chat as a viewer to see how your co-host answers. Replies use the real AI model and count toward your budget."
+        description="Chat as a viewer to see how your Stream Assistant answers. Replies use the real AI model and count toward your budget."
         actions={
           <Button variant="secondary" onClick={clear} disabled={!messages.length}>
             <Trash2 size={14} /> Clear chat

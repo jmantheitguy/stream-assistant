@@ -67,7 +67,7 @@ function SetupBanner() {
     <div className="mb-6 flex h-12 items-center gap-3 rounded-lg border border-amber-500/25 bg-amber-500/[0.07] pr-2 pl-3.5">
       <KeyRound size={16} className="shrink-0 text-amber-300" />
       <p className="min-w-0 flex-1 truncate text-[13px] text-amber-100">
-        <span className="font-medium">Your co-host can’t reply yet.</span>
+        <span className="font-medium">Your Stream Assistant can’t reply yet.</span>
         <span className="text-amber-200/70"> Add an OpenAI API key to turn on replies.</span>
       </p>
       <Link to="/ai#api-key" className="inline-flex h-8 shrink-0 items-center rounded-md border border-amber-500/30 bg-amber-500/15 px-3 text-[13px] font-medium text-amber-200 hover:bg-amber-500/25">

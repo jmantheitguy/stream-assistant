@@ -94,7 +94,7 @@ export default function PersonalityPage() {
     <>
       <PageHeader
         title="Personality"
-        description="Who your co-host is and how it talks. Viewers can’t change any of this from chat."
+        description="Who your Stream Assistant is and how it talks. Viewers can’t change any of this from chat."
         actions={
           canEdit && <div className="flex items-center gap-4">
           <SavedStatus dirty={dirty} saving={saving} />
@@ -152,7 +152,7 @@ export default function PersonalityPage() {
           <div className="space-y-4">
             <TextArea label="Boundaries" rows={3} maxLength={4000} value={form.boundaries} placeholder="Never discuss politics. Don’t give medical advice." onChange={(e) => set('boundaries', e.target.value)} />
             <TextArea label="Stream knowledge" rows={3} maxLength={8000} value={form.stream_knowledge} placeholder="Schedule, current game, PC specs, community inside jokes…" onChange={(e) => set('stream_knowledge', e.target.value)} />
-            <TextArea label="Anything else" rows={2} maxLength={4000} value={form.custom_instructions} placeholder="Extra instructions for your co-host" onChange={(e) => set('custom_instructions', e.target.value)} />
+            <TextArea label="Anything else" rows={2} maxLength={4000} value={form.custom_instructions} placeholder="Extra instructions for your Stream Assistant" onChange={(e) => set('custom_instructions', e.target.value)} />
           </div>
         </Card>
       </fieldset>

@@ -69,7 +69,7 @@ export default function Overview() {
   const pct = Number(usage.monthly_cap_usd) ? (Number(usage.month.cost_usd) / Number(usage.monthly_cap_usd)) * 100 : 0
   return (
     <>
-      <PageHeader title="Overview" description="How your co-host is doing today. Every number comes from what the AI provider reported." />
+      <PageHeader title="Overview" description="How your Stream Assistant is doing today. Every number comes from what the AI provider reported." />
       {usage.alerts_this_month.length > 0 && (
         <div className="mb-4">
           <Notice tone="warn">You’ve used {Math.max(...usage.alerts_this_month)}% or more of this month’s AI budget.</Notice>
@@ -102,7 +102,7 @@ export default function Overview() {
               title="No AI requests yet"
               action={canEdit && <Link to="/playground" className="inline-flex items-center gap-1.5 text-[13px] font-medium text-violet-300 hover:text-violet-200">Try the chat playground <ArrowRight size={14} /></Link>}
             >
-              {canEdit ? 'Send a test message in the playground to see replies, timing, and cost here.' : 'Replies, timing, and cost will show up here once the co-host starts replying.'}
+              {canEdit ? 'Send a test message in the playground to see replies, timing, and cost here.' : 'Replies, timing, and cost will show up here once Stream Assistant starts replying.'}
             </EmptyState>
           ) : (
             <ul className="flex h-full flex-col divide-y divide-line">
@@ -122,7 +122,7 @@ export default function Overview() {
                   </p>
                 </li>
               ))}
-              <li className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-xs text-faint"><MessagesSquare size={16} />New requests appear here as your co-host replies.</li>
+              <li className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-xs text-faint"><MessagesSquare size={16} />New requests appear here as your Stream Assistant replies.</li>
             </ul>
           )}
         </Card>

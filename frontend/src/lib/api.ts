@@ -79,7 +79,7 @@ export const PERMISSIONS = ['personality', 'ai_budget', 'playground', 'live_chat
 export type Permission = (typeof PERMISSIONS)[number]
 
 export const permissionLabel: Record<Permission, { name: string; help: string }> = {
-  personality: { name: 'Personality', help: 'Change how the co-host talks' },
+  personality: { name: 'Personality', help: 'Change how Stream Assistant talks' },
   ai_budget: { name: 'AI & budget', help: 'Pick models and set spending limits' },
   playground: { name: 'Chat playground', help: 'Send test messages' },
   live_chat: { name: 'Live chat', help: 'Turn replies on, pause them, and set command rules' },

@@ -31,13 +31,13 @@ const copy: Record<Kind, { step: string; title: string; description: string; ico
   broadcaster: {
     step: 'Step 1',
     title: 'Your channel',
-    description: 'Sign in with the account you stream on. This lets your co-host into your chat and lets it read and change your title and category and make clips.',
+    description: 'Sign in with the account you stream on. This lets your Stream Assistant into your chat and lets it read and change your title and category and make clips.',
     icon: Radio,
   },
   bot: {
     step: 'Step 2',
     title: 'Chatbot account',
-    description: 'Sign in with a separate account for the co-host, so its messages don’t come from you.',
+    description: 'Sign in with a separate account for Stream Assistant, so its messages don’t come from you.',
     icon: Bot,
   },
 }
@@ -78,7 +78,7 @@ export default function TwitchPage() {
   }
 
   async function run(kind: Kind, action: 'check' | 'disconnect') {
-    if (action === 'disconnect' && !confirm(`Disconnect this account? Your co-host stops using it right away.`)) return
+    if (action === 'disconnect' && !confirm(`Disconnect this account? Your Stream Assistant stops using it right away.`)) return
     setBusy(kind)
     setError('')
     try {
@@ -100,7 +100,7 @@ export default function TwitchPage() {
   )
   return (
     <>
-      <PageHeader title="Twitch" description="Connect two Twitch accounts, then choose when your co-host replies in chat." />
+      <PageHeader title="Twitch" description="Connect two Twitch accounts, then choose when your Stream Assistant replies in chat." />
       <div className="mb-6 space-y-3 empty:hidden">
         {flashConnected && <Notice tone="success">{flashConnected === 'bot' ? 'Chatbot' : 'Channel'} account connected.{dismiss}</Notice>}
         {flashError && <Notice tone="error">Couldn’t connect to Twitch: {flashError}{dismiss}</Notice>}
@@ -111,7 +111,7 @@ export default function TwitchPage() {
             <code className="rounded bg-black/30 px-1 text-amber-50">{status.redirect_uri}</code>, then set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET.
           </Notice>
         )}
-        {status.same_account && <Notice tone="warn">Both steps use the same Twitch account, so your co-host’s messages will look like yours. Use a separate account for the chatbot.</Notice>}
+        {status.same_account && <Notice tone="warn">Both steps use the same Twitch account, so your Stream Assistant’s messages will look like yours. Use a separate account for the chatbot.</Notice>}
       </div>
       <div className="grid gap-6 lg:grid-cols-2">
         {(['broadcaster', 'bot'] as Kind[]).map((kind) => {
