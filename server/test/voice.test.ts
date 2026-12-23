@@ -212,6 +212,12 @@ test('voice commands are recognized in the words Whisper writes, and everything 
   expect(parseVoiceCommand('Clip that.')).toEqual({ kind: 'clip', value: '' })
   expect(parseVoiceCommand(', make a clip!')).toEqual({ kind: 'clip', value: '' })
   expect(parseVoiceCommand('please clip it')).toEqual({ kind: 'clip', value: '' })
+  // What Whisper wrote down in a real test, after the wake word.
+  expect(parseVoiceCommand('can you change the stream title to Oops, this is a test stream.')).toEqual({ kind: 'title', value: 'Oops, this is a test stream' })
+  expect(parseVoiceCommand('Hey, could you please set the game to Celeste, please?')).toEqual({ kind: 'category', value: 'Celeste' })
+  expect(parseVoiceCommand('can you clip that')).toEqual({ kind: 'clip', value: '' })
+  // A question about changing it is still a question.
+  expect(parseVoiceCommand('can you tell me why I should change the title?')).toBeNull()
   expect(parseVoiceCommand('Set the category to Just Chatting.')).toEqual({ kind: 'category', value: 'Just Chatting' })
   expect(parseVoiceCommand('switch the game to Elden Ring')).toEqual({ kind: 'category', value: 'Elden Ring' })
   expect(parseVoiceCommand("Change the stream title to 'Chill vibes'")).toEqual({ kind: 'title', value: 'Chill vibes' })

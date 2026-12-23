@@ -252,7 +252,8 @@ public sealed class TrayApp : ApplicationContext
             var path = LocalSettings.LogPath;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             if (File.Exists(path) && new FileInfo(path).Length > 1_000_000) File.Delete(path);
-            File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}");
+            // With a byte order mark, so Notepad shows curly quotes and emoji correctly.
+            File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}", new System.Text.UTF8Encoding(true));
         }
         catch (IOException) { }
     }

@@ -114,10 +114,15 @@ const unquote = (s: string) => s.trim().replace(tail, '').replace(/^["“'‘](.
 /**
  * Stream changes asked for in plain words, as the streamer says them out loud (in the words
  * Whisper writes down) or as someone writes them to the bot in chat:
- * "clip that", "change the title to …", "set the category to …", "what's the title?".
+ * "clip that", "can you change the title to …", "set the category to …", "what's the title?".
  */
 export function parseNaturalCommand(text: string): StreamCommand | null {
-  const t = text.trim().replace(/^[\s,.!?:;]+/, '').replace(/^please\s+/i, '')
+  // Polite openings and a closing ", please" are not part of the request.
+  const t = text
+    .trim()
+    .replace(/^[\s,.!?:;]+/, '')
+    .replace(/^(?:(?:hey|okay|ok|so|um|uh|please|(?:can|could|would|will)\s+you|go\s+ahead\s+and)[\s,]+)+/i, '')
+    .replace(/,\s*please[\s.!?]*$/i, '')
   if (/^(?:(?:make|create|take|grab)\s+)?(?:a\s+)?clip(?:\s+(?:that|this|it))?(?:\s+please)?[\s.!]*$/i.test(t)) return { kind: 'clip', value: '' }
   let m = /^(?:change|set|update|make)\s+(?:the\s+)?(?:stream\s+)?title\s+to\s+([\s\S]+)$/i.exec(t)
   if (m) return { kind: 'title', value: unquote(m[1]!) }
