@@ -386,6 +386,7 @@ interface Running {
 /** Keeps one EventSub connection per channel that has chat replies turned on. */
 export class ChatBots {
   private running = new Map<string, Running>()
+  private closed = false
 
   status(tenantId: string): BotStatus | null {
     return this.running.get(tenantId)?.status ?? null
@@ -407,6 +408,8 @@ export class ChatBots {
       .from(s)
       .innerJoin(c, and(eq(c.tenantId, s.tenantId), isNull(c.invalidReason)))
       .where(eq(s.enabled, true))
+    // A sync that was mid-query when the server began shutting down must not reconnect.
+    if (this.closed) return
     const wanted = new Map<string, ChatContext>()
     for (const tenantId of new Set(rows.map((r) => r.tenantId))) {
       const broadcaster = rows.find((r) => r.tenantId === tenantId && r.kind === 'broadcaster')
@@ -450,6 +453,12 @@ export class ChatBots {
 
   stopAll() {
     for (const tenantId of this.running.keys()) this.stop(tenantId)
+  }
+
+  /** Stops every connection for good: later syncs do nothing. */
+  shutdown() {
+    this.closed = true
+    this.stopAll()
   }
 }
 

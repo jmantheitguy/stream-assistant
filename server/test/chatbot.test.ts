@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm'
 import { type GenerateRequest, type GenerateResult, usage } from '../src/ai/base'
 import { PROVIDERS } from '../src/ai/registry'
 import { db, schema } from '../src/db'
-import { type ChatContext, type ChatEvent, chatBots, chatbotDeps, handleChatMessage, resetPacing } from '../src/twitch/chatbot'
+import { type ChatContext, type ChatEvent, ChatBots, chatBots, chatbotDeps, handleChatMessage, resetPacing } from '../src/twitch/chatbot'
 import { eventsubTiming } from '../src/twitch/eventsub'
 import { idle as discordIdle } from '../src/discord'
 import { forgetStreamInfo } from '../src/twitch/stream'
@@ -326,6 +326,25 @@ test('turning chat on connects, subscribes as the bot, and replies to live messa
     await until(() => twitch.open().length === 0)
     expect((await s.getJson(s.path('/chat'))).state).toBe('off')
     expect(chatBots.connectedCount()).toBe(0)
+  } finally {
+    twitch.server.stop(true)
+  }
+})
+
+test('after shutdown, no sync reconnects to chat, even one already running', async () => {
+  await liveChannel()
+  const twitch = fakeEventSub()
+  chatbotDeps.eventsubUrl = twitch.url
+  const bots = new ChatBots()
+  try {
+    const running = bots.sync()
+    bots.shutdown()
+    await running
+    await bots.sync()
+    await Bun.sleep(300)
+    expect(twitch.open()).toHaveLength(0)
+    expect(subscriptions).toHaveLength(0)
+    expect(bots.connectedCount()).toBe(0)
   } finally {
     twitch.server.stop(true)
   }

@@ -117,7 +117,7 @@ if (import.meta.main) {
     websocket: companionSocket,
   })
   log.info(`Listening on ${server.port}`, { event: 'app.start' })
-  setInterval(validateTwitchTokens, 3600_000)
+  const validating = setInterval(validateTwitchTokens, 3600_000)
   void validateTwitchTokens()
   startDailyCleanup()
 
@@ -130,16 +130,21 @@ if (import.meta.main) {
       .sync()
       .catch((err) => log.error('Chat bot sync failed', { exc: err }))
       .finally(() => presence?.setStatus(statusText(chatBots.connectedCount())))
-  setInterval(syncChat, 30_000)
+  const syncing = setInterval(syncChat, 30_000)
   void syncChat()
 
-  // Railway sends SIGTERM before replacing the container: close chat sockets and finish requests.
-  process.on('SIGTERM', async () => {
+  // Railway sends SIGTERM once the new version is up: leave chat for good, give requests a few
+  // seconds to finish, then exit. Open WebSockets (the Windows app) would otherwise keep this
+  // old version alive, and the app reconnects to the new one on its own.
+  process.once('SIGTERM', async () => {
     log.info('Shutting down', { event: 'app.stop' })
-    chatBots.stopAll()
+    clearInterval(syncing)
+    clearInterval(validating)
+    chatBots.shutdown()
     presence?.stop()
-    await server.stop()
-    await discordIdle()
+    await Promise.race([server.stop(), Bun.sleep(5_000)])
+    await server.stop(true)
+    await Promise.race([discordIdle(), Bun.sleep(5_000)])
     process.exit(0)
   })
 }
