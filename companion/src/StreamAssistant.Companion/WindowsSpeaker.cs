@@ -1,10 +1,9 @@
 using System.Speech.Synthesis;
-using StreamAssistant.Companion.Core;
 
 namespace StreamAssistant.Companion;
 
-/// <summary>Reads answers aloud with a voice built into Windows. Nothing is downloaded or sent anywhere.</summary>
-public sealed class WindowsSpeaker : ISpeaker, IDisposable
+/// <summary>Reads answers aloud with a voice built into Windows, when an answer comes without ElevenLabs audio.</summary>
+public sealed class WindowsSpeaker : IDisposable
 {
     readonly SpeechSynthesizer _synth = new();
 

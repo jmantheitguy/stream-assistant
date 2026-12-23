@@ -6,8 +6,9 @@ using StreamAssistant.Companion.Core;
 namespace StreamAssistant.Companion;
 
 /// <summary>
-/// Lives in the notification area. Listens to the mic, runs Whisper, sends questions to the
-/// server, and reads answers aloud. Everything runs on this PC except the AI answer itself.
+/// Lives in the notification area. Listens to the mic, sends each stretch of speech to the server
+/// (which has ElevenLabs write it down), sends questions after the wake word, and plays the
+/// answers, in ElevenLabs audio the server sends with them.
 /// </summary>
 public sealed class TrayApp : ApplicationContext
 {
@@ -22,7 +23,6 @@ public sealed class TrayApp : ApplicationContext
 
     CancellationTokenSource? _run;
     CompanionClient? _client;
-    WhisperTranscriber? _whisper;
     IDisposable? _speaker;
     MicCapture? _mic;
     VoicePipeline? _pipeline;
@@ -57,6 +57,14 @@ public sealed class TrayApp : ApplicationContext
         _tray.DoubleClick += (_, _) => ShowSettings();
         _hotkey.Pressed += PushToTalk;
 
+        // Earlier versions heard and spoke on this PC; their downloaded models are no longer used.
+        try
+        {
+            var freed = AnswerSpeaker.RemoveOldModels();
+            if (freed > 0) Log($"Removed old speech and voice models ({freed} MB)");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log($"Couldn't remove old models: {ex.Message}"); }
+
         if (!_settings.Paired) ShowSettings();
         else
         {
@@ -72,41 +80,36 @@ public sealed class TrayApp : ApplicationContext
         var cts = _run = new CancellationTokenSource();
         try
         {
-            SetStatus("Loading speech model…");
-            var download = new Progress<double>(p => SetStatus($"Downloading speech model… {p:P0}"));
-            var modelPath = await ModelStore.EnsureAsync(_settings.Model, download, cts.Token);
-            if (cts.IsCancellationRequested) return;
-
-            _whisper = new WhisperTranscriber(modelPath);
-            _whisper.SetHint("Assistant");
-            ISpeaker speaker = await CreateSpeakerAsync(cts.Token);
-            if (cts.IsCancellationRequested) return;
+            var backup = new WindowsSpeaker();
+            backup.Configure(_settings.Voice, _settings.VoiceRate, _settings.VoiceVolume);
+            var speaker = new AnswerSpeaker(backup, _settings.VoiceVolume);
+            _speaker = speaker;
 
             var client = _client = new CompanionClient(new Uri(_settings.ServerUrl), _settings.DeviceId!, _settings.Secret ?? "", Version);
-            var pipeline = _pipeline = new VoicePipeline(_whisper, client, speaker, () => client.Settings?.WakeWord ?? "Assistant", () => DateTimeOffset.UtcNow);
+            var pipeline = _pipeline = new VoicePipeline(client, client, speaker, () => client.Settings?.WakeWord ?? "Assistant", () => DateTimeOffset.UtcNow);
             pipeline.Woke += () => SystemSounds.Asterisk.Play();
             // Shows whether the mic or the wake word is the problem when nothing gets asked.
             pipeline.Heard += h => Log(h.Length == 0 ? "Heard speech, but no words" : $"Heard: \"{h}\"");
             pipeline.Sent += q => { Log($"Asked: {q}"); SetTip($"Asked: {q}"); };
             pipeline.Notice += n => Balloon("Stream Assistant", n);
-            client.SettingsChanged += s => _whisper?.SetHint(s.WakeWord);
             _shareTo = client;
             client.StateChanged += (state, _) => { if (state == ConnectionState.Connected) FlushShared(); };
             client.StateChanged += (state, detail) => OnState(state, detail);
             client.ReplyReceived += reply =>
             {
-                Log($"Answer ({reply.Kind}): {reply.Text}");
+                Log($"Answer ({reply.Kind}{(reply.Speak && reply.Audio is null ? ", Windows voice" : "")}): {reply.Text}");
                 SetTip(reply.Text);
                 _ = pipeline.HandleReplyAsync(reply, cts.Token);
             };
 
-            // Whisper runs on a worker, one utterance at a time; the mic callback never waits on it.
+            // Speech goes to the server from a worker, one utterance at a time; the mic callback never waits on it.
             var queue = _queue = Channel.CreateBounded<(float[], bool)>(new BoundedChannelOptions(2) { FullMode = BoundedChannelFullMode.DropOldest });
             _ = Task.Run(async () =>
             {
                 await foreach (var (audio, ptt) in queue.Reader.ReadAllAsync(cts.Token))
                 {
                     try { await pipeline.HandleUtteranceAsync(audio, ptt, cts.Token); }
+                    catch (TranscriptionException ex) { Log($"Not written down: {ex.Message}"); SetTip(ex.Message); }
                     catch (Exception ex) when (ex is not OperationCanceledException) { Log($"Transcription failed: {ex.Message}"); }
                 }
             }, cts.Token);
@@ -133,34 +136,6 @@ public sealed class TrayApp : ApplicationContext
         }
     }
 
-    /// <summary>The built-in voice unless the streamer picked a Windows voice; a Windows voice if the built-in one can't load.</summary>
-    async Task<ISpeaker> CreateSpeakerAsync(CancellationToken ct)
-    {
-        if (!BuiltInVoice.IsBuiltIn(_settings.Voice) && WindowsSpeaker.Voices().Contains(_settings.Voice))
-        {
-            var windows = new WindowsSpeaker();
-            windows.Configure(_settings.Voice, _settings.VoiceRate, _settings.VoiceVolume);
-            _speaker = windows;
-            return windows;
-        }
-        try
-        {
-            var download = new Progress<double>(p => SetStatus($"Downloading voice… {p:P0}"));
-            var builtIn = await BuiltInVoice.LoadAsync(BuiltInVoice.SpeakerFor(_settings.Voice), download, ct);
-            builtIn.Configure(_settings.VoiceRate, _settings.VoiceVolume);
-            _speaker = builtIn;
-            return builtIn;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            Log($"Built-in voice failed, using a Windows voice: {ex.Message}");
-            var windows = new WindowsSpeaker();
-            windows.Configure(null, _settings.VoiceRate, _settings.VoiceVolume);
-            _speaker = windows;
-            return windows;
-        }
-    }
-
     void Stop()
     {
         _run?.Cancel();
@@ -171,8 +146,6 @@ public sealed class TrayApp : ApplicationContext
         _queue?.Writer.TryComplete();
         _speaker?.Dispose();
         _speaker = null;
-        _whisper?.Dispose();
-        _whisper = null;
         _client = null;
         _pipeline = null;
     }

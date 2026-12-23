@@ -1,8 +1,8 @@
 namespace StreamAssistant.Companion.Core;
 
 /// <summary>
-/// Cuts microphone audio (16 kHz mono floats) into utterances, so Whisper only runs when someone
-/// talks. A frame counts as speech when it is clearly louder than the background noise, which is
+/// Cuts microphone audio (16 kHz mono floats) into utterances, so speech is only sent to be
+/// written down when someone talks. A frame counts as speech when it is clearly louder than the background noise, which is
 /// tracked as it changes. An utterance ends after a pause, or at the length limit.
 /// </summary>
 public sealed class SpeechSegmenter

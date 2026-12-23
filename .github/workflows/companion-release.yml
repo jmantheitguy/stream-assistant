@@ -24,10 +24,10 @@ jobs:
       - name: Publish
         shell: pwsh
         run: dotnet publish src/StreamAssistant.Companion -c Release -o out -p:Version=$("${{ github.ref_name }}".Replace('companion-v', ''))
-      - name: Self-test (Windows voice -> Whisper -> wake word)
+      - name: Self-test (Windows voice -> speech detection -> wake word)
         shell: pwsh
         run: |
-          $p = Start-Process out/StreamAssistant.exe -ArgumentList '--selftest', "$PWD/selftest.txt", 'tiny.en' -Wait -PassThru
+          $p = Start-Process out/StreamAssistant.exe -ArgumentList '--selftest', "$PWD/selftest.txt" -Wait -PassThru
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { exit 1 }
       - name: Create release

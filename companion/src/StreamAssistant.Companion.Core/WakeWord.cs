@@ -3,11 +3,11 @@ using System.Text.RegularExpressions;
 namespace StreamAssistant.Companion.Core;
 
 /// <summary>
-/// Finds the wake word at the start of what Whisper wrote down, such as "Hey Proto, what game is this?".
-/// Whisper may split or hyphenate a name ("Pro-to", "Pro to"), and longer wake words may come out
-/// a letter off. Short ones only allow the slips Whisper makes most, a trailing letter ("Protow")
-/// or a voiced first sound ("Broto"), since other near misses are everyday words ("photo" for
-/// "Proto"); the app gives Whisper the wake word as a hint so it spells it right.
+/// Finds the wake word at the start of what speech to text wrote down, such as "Hey Proto, what
+/// game is this?". A name may come out split or hyphenated ("Pro-to", "Pro to"), and longer wake
+/// words may come out a letter off. Short ones only allow the slips seen most, a trailing letter
+/// ("Protow") or a voiced first sound ("Broto"), since other near misses are everyday words
+/// ("photo" for "Proto").
 /// </summary>
 public static partial class WakeWord
 {

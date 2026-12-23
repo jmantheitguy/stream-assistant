@@ -14,7 +14,7 @@ Stream Assistant is one Bun + Hono service that also serves the compiled React d
  AI providers  ◄──HTTPS── outbound calls only
 ```
 
-The Twitch chatbot runs entirely in the cloud service, so it keeps working when the companion is offline. The companion handles only what must be local: the microphone, speech recognition (Whisper), and text-to-speech (a bundled Piper neural voice). OBS, Streamer.bot, and Mix It Up would join it later.
+The Twitch chatbot runs entirely in the cloud service, so it keeps working when the companion is offline. The companion handles only what must be local: the microphone, cutting it into stretches of speech, and playing answers. Speech recognition and the voice are ElevenLabs, called by the server so the key stays there. OBS, Streamer.bot, and Mix It Up would join it later.
 
 ## Decisions
 
@@ -31,8 +31,8 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 | Model prices | `model_prices` table with `effective_from`, seeded by migration | No price or model ID is hardcoded in application logic; a price change is a new row. Money is computed as integer micro-dollars, so sums are exact. |
 | Budget | Reserve worst case before a call, settle to actual after, under a row lock | Concurrent requests, including on several instances, cannot overspend. |
 | Prompt layout | Stable developer prompt first, chat as JSON in a user message | Lets providers cache the prefix, and keeps viewer text out of the instruction channel. |
-| Desktop app | .NET 10 WinForms tray app, published as one self-contained `StreamAssistant.exe` | Nothing to install: .NET, whisper.cpp (through Whisper.net), and the tray UI are inside the file. WinForms gives a tray icon, a settings window, and a global hotkey with little code, and a Piper neural voice (LibriTTS-R, CC BY 4.0) run by sherpa-onnx speaks answers the same way on every PC, with Windows voices as a choice and a fallback. |
-| Speech recognition | Whisper on the streamer's PC (`base.en` by default, `tiny.en` and `small.en` selectable), model downloaded on first run | Keeps voice free: no per-minute transcription bill, and no audio leaves the PC. |
+| Desktop app | .NET 10 WinForms tray app, published as one self-contained `StreamAssistant.exe` | Nothing to install or download: .NET and the tray UI are inside the file. WinForms gives a tray icon, a settings window, and a global hotkey with little code. Answers play from ElevenLabs audio sent with them, with a Windows voice as the fallback. |
+| Speech recognition and voice | ElevenLabs Scribe v3 and Flash v2.5, called by the server with the channel's key | Local Whisper misheard too much and the local voices sounded poor. The server holds the key and passes audio through without storing it, so model or voice changes need no new app release. About $0.20 per hour of speech heard and $0.04 per 1,000 characters spoken. |
 | Twitch chat transport | EventSub over WebSocket from the app, one connection per channel with replies on, using the bot's token | No public webhook endpoint or secret rotation needed for one instance; conduits later for scale. Replies go out through Helix as the bot, threaded under the message they answer. |
 | Stream context | Title, category, and uptime from Helix, cached for a minute, sent as JSON in the user message | The developer prompt stays identical between requests for caching, and the streamer-set title stays data. |
 | Stream changes from chat | `@bot title …`, `@bot category …`, and `@bot clip`, parsed without the AI, allowed per command by a rule (see Permissions) | Predictable commands run deterministically and cost nothing; a reply reports success only after Twitch's API confirms; for a clip, after `GET /clips` finds it, since Twitch makes clips in the background. Natural-language actions wait for tool calling in Phase 6. |
@@ -158,7 +158,7 @@ Connection: the app opens `wss://<app>/api/companion/ws` and must send `hello {d
 
 Handling: the server takes one transcript at a time per device and at most 30 per ten minutes. "Clip that", "change the title to …", "set the category to …", and "what's the title/category" run the same stream commands as `@bot` in chat, as the broadcaster, with no AI call. Anything else goes to the AI as a high-priority question from the streamer, using the channel's personality and budget, and is posted to chat too when that setting is on. Reconnects back off from 1 s to 60 s.
 
-In the app: speech detection on 16 kHz audio splits utterances; Whisper transcribes each one locally with the wake word as a hint; the wake word must open the utterance (fuzzy only for words of six letters or more), and a follow-up within eight seconds needs no wake word. A global hotkey (Ctrl+F9 by default) starts and ends a push-to-talk question while a game has focus. The mic is ignored while an answer is being read aloud. `StreamAssistant.exe --selftest report.txt [model]` speaks a test question with a Windows voice and runs it through the same steps; CI runs it on Windows for every push, and tagging `companion-vX.Y.Z` publishes the exe as a GitHub release that the Voice page links to.
+In the app: speech detection on 16 kHz audio splits utterances; each one goes to the server as 16-bit PCM in an `audio` message (0.1 to 20 seconds, at most 300 per 10 minutes per PC), and the server answers `heard` with ElevenLabs' words or an error; the wake word must open the utterance (fuzzy only for words of six letters or more), and a follow-up within eight seconds needs no wake word. A global hotkey (Ctrl+F9 by default) starts and ends a push-to-talk question while a game has focus. The mic is ignored while an answer is being read aloud. Replies that are read aloud carry `audio` (base64 16-bit mono PCM) and `sample_rate`. `StreamAssistant.exe --selftest report.txt` speaks a test question with a Windows voice and runs it through speech detection and the wake word step; CI runs it on Windows for every push, and tagging `companion-vX.Y.Z` publishes the exe as a GitHub release that the Voice page links to.
 
 ## Security boundaries
 
@@ -182,7 +182,7 @@ Untrusted inputs are chat, transcriptions, external API responses, and AI-genera
 | Single-instance assumptions (chat cooldowns and EventSub sockets live in memory) | Rate limits are in Postgres. Two instances would each open sockets, but the unique message ID means only one replies; move to conduits and shared pacing before scaling out. |
 | `ENCRYPTION_KEY` loss | Back it up outside Railway; rotation needs a re-encryption migration. |
 | Untested provider adapters | Anthropic, Gemini, Groq, xAI, OpenRouter, and Ollama follow their docs but have not run against live APIs; they stay disabled until tested. |
-| Whisper CPU use alongside games and OBS | Whisper runs only on detected speech, `base.en` by default, with `tiny.en` for slower PCs. Not yet measured on a gaming PC. |
+| ElevenLabs cost from nonstop talking | Speech to text is billed for every stretch the app hears, about $0.20 an hour. Rate limited per PC; a Starter plan covers roughly 20 hours of talking plus answers a month. |
 
 ## Implementation checklist
 
@@ -193,7 +193,7 @@ Untrusted inputs are chat, transcriptions, external API responses, and AI-genera
 - [x] Deploy to Railway
 - [x] Phase 3: EventSub chat, chat replies, cooldowns and engagement policy, stream context, title and category changes and clips from chat
 - [x] Password reset and access emails (Resend), ownership transfer, Sign in with Twitch, Postgres rate limits, daily cleanup
-- [x] Phase 4 and 5: Windows companion (one exe), pairing, WSS protocol, tray, Whisper, wake word, push-to-talk, voice commands, local TTS. Not yet tried on a real streaming PC.
+- [x] Phase 4 and 5: Windows companion (one exe), pairing, WSS protocol, tray, Whisper, wake word, push-to-talk, voice commands, ElevenLabs speech recognition and voice. 0.2.0 not yet tried on a real streaming PC.
 - [ ] Phase 6: tool calling, Twitch actions, OBS, Streamer.bot, Mix It Up, authorization and confirmation
 - [ ] Phase 7: summaries, memory, analytics, security testing, installation docs
 - [ ] Phase 8: multi-streamer onboarding, tenant isolation review, commercialization

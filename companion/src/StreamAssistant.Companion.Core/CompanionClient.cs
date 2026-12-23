@@ -16,7 +16,13 @@ public sealed record Reply(
     [property: JsonPropertyName("request_id")] string RequestId,
     [property: JsonPropertyName("text")] string Text,
     [property: JsonPropertyName("kind")] string Kind,
-    [property: JsonPropertyName("speak")] bool Speak);
+    [property: JsonPropertyName("speak")] bool Speak,
+    // The answer read aloud by ElevenLabs: base64 16-bit mono PCM. Missing when it couldn't be made.
+    [property: JsonPropertyName("audio")] string? Audio = null,
+    [property: JsonPropertyName("sample_rate")] int SampleRate = 0);
+
+/// <summary>The server couldn't write down what was said, such as when no ElevenLabs key is set.</summary>
+public sealed class TranscriptionException(string message) : Exception(message);
 
 public sealed record PairResult(
     [property: JsonPropertyName("device_id")] string DeviceId,
@@ -31,9 +37,12 @@ public sealed class PairingException(string message) : Exception(message);
 /// The app's connection to the Stream Assistant server. It says hello with the device secret,
 /// pings every 20 seconds, and reconnects with growing waits after any drop. The server closes
 /// with 4401 when the device was removed or its secret is wrong; then it stops and asks to pair.
+/// It is also how speech is written down: the server passes each stretch of audio to ElevenLabs.
 /// </summary>
-public sealed class CompanionClient(Uri server, string deviceId, string secret, string version) : ITranscriptSink
+public sealed class CompanionClient(Uri server, string deviceId, string secret, string version) : ITranscriptSink, ITranscriber
 {
+    public static TimeSpan TranscribeTimeout { get; set; } = TimeSpan.FromSeconds(25);
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<string>> _hearing = new();
     public const int CloseUnpaired = 4401;
     public static TimeSpan PingEvery { get; set; } = TimeSpan.FromSeconds(20);
     public static TimeSpan FirstBackoff { get; set; } = TimeSpan.FromSeconds(1);
@@ -104,6 +113,9 @@ public sealed class CompanionClient(Uri server, string deviceId, string secret, 
                             case "reply":
                                 if (payload.Deserialize<Reply>(Json) is { } reply) ReplyReceived?.Invoke(reply);
                                 break;
+                            case "heard":
+                                Heard(payload);
+                                break;
                         }
                     }
                 }
@@ -112,6 +124,8 @@ public sealed class CompanionClient(Uri server, string deviceId, string secret, 
                     pingStop.Cancel();
                     await pinger.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                     _ws = null;
+                    foreach (var id in _hearing.Keys)
+                        if (_hearing.TryRemove(id, out var waiting)) waiting.TrySetException(new TranscriptionException("The connection dropped."));
                 }
                 if ((int?)ws.CloseStatus == CloseUnpaired)
                 {
@@ -148,6 +162,44 @@ public sealed class CompanionClient(Uri server, string deviceId, string secret, 
         {
             return false;
         }
+    }
+
+    /// <summary>Has the server write down a stretch of speech (16 kHz mono samples).</summary>
+    public async Task<string> TranscribeAsync(float[] samples, CancellationToken ct)
+    {
+        if (State != ConnectionState.Connected) throw new TranscriptionException("Not connected to Stream Assistant.");
+        var id = Guid.NewGuid().ToString("N");
+        var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _hearing[id] = done;
+        try
+        {
+            await SendAsync("audio", new { request_id = id, pcm = Convert.ToBase64String(ToPcm16(samples)) }, ct);
+            return await done.Task.WaitAsync(TranscribeTimeout, ct);
+        }
+        catch (TimeoutException) { throw new TranscriptionException("The server took too long to write that down."); }
+        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException) { throw new TranscriptionException("Not connected to Stream Assistant."); }
+        finally { _hearing.TryRemove(id, out _); }
+    }
+
+    /// <summary>16-bit little-endian PCM, the format the server passes to ElevenLabs.</summary>
+    public static byte[] ToPcm16(float[] samples)
+    {
+        var bytes = new byte[samples.Length * 2];
+        for (var i = 0; i < samples.Length; i++)
+        {
+            var v = (short)Math.Round(Math.Clamp(samples[i], -1f, 1f) * short.MaxValue);
+            bytes[i * 2] = (byte)v;
+            bytes[i * 2 + 1] = (byte)(v >> 8);
+        }
+        return bytes;
+    }
+
+    void Heard(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("request_id", out var id) || id.GetString() is not { } key) return;
+        if (!_hearing.TryRemove(key, out var waiting)) return;
+        if (payload.TryGetProperty("error", out var error) && error.GetString() is { Length: > 0 } message) waiting.TrySetException(new TranscriptionException(message));
+        else waiting.TrySetResult(payload.TryGetProperty("text", out var text) ? text.GetString() ?? "" : "");
     }
 
     /// <summary>Sends a line of the app's log to the server's log. Dropped when not connected.</summary>

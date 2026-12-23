@@ -44,13 +44,17 @@ sealed class FakeServer : IAsyncDisposable
             Interlocked.Increment(ref Connections);
             Sockets.Enqueue(ws);
             var buffer = new byte[8192];
+            using var whole = new MemoryStream();
             while (ws.State == WebSocketState.Open)
             {
                 WebSocketReceiveResult r;
                 try { r = await ws.ReceiveAsync(buffer, CancellationToken.None); }
                 catch (WebSocketException) { break; }
                 if (r.MessageType == WebSocketMessageType.Close) break;
-                var msg = JsonDocument.Parse(buffer.AsMemory(0, r.Count)).RootElement.Clone();
+                whole.Write(buffer, 0, r.Count);
+                if (!r.EndOfMessage) continue;
+                var msg = JsonDocument.Parse(whole.ToArray()).RootElement.Clone();
+                whole.SetLength(0);
                 Received.Enqueue(msg);
                 var type = msg.GetProperty("type").GetString();
                 if (type == "hello")
@@ -66,6 +70,15 @@ sealed class FakeServer : IAsyncDisposable
                 {
                     var p = msg.GetProperty("payload");
                     await Send(ws, "reply", new { request_id = p.GetProperty("request_id").GetString(), text = $"You said: {p.GetProperty("text").GetString()}", kind = "answer", speak = true });
+                }
+                else if (type == "audio")
+                {
+                    // Like the server: write down the speech, or say why not.
+                    var p = msg.GetProperty("payload");
+                    var pcm = Convert.FromBase64String(p.GetProperty("pcm").GetString()!);
+                    var id = p.GetProperty("request_id").GetString();
+                    if (pcm.Length < 3_200) await Send(ws, "heard", new { request_id = id, text = "", error = "That was too short or too long to write down." });
+                    else await Send(ws, "heard", new { request_id = id, text = $"Proto, I said {pcm.Length} bytes" });
                 }
                 else if (type == "ping") await Send(ws, "pong", new { });
             }
@@ -122,6 +135,13 @@ public class CompanionClientTests
         Assert.Equal("dev-1", hello.GetProperty("device_id").GetString());
         Assert.Equal("0.1.0", hello.GetProperty("version").GetString());
 
+        // Speech goes to the server as 16-bit PCM and the words come back; an error explains itself.
+        var second = Enumerable.Range(0, 16_000).Select(i => MathF.Sin(i / 10f) * 0.5f).ToArray();
+        Assert.Equal("Proto, I said 32000 bytes", await client.TranscribeAsync(second, CancellationToken.None));
+        var tooShort = await Assert.ThrowsAsync<TranscriptionException>(() => client.TranscribeAsync(new float[100], CancellationToken.None));
+        Assert.Contains("too short", tooShort.Message);
+        Assert.Equal(new byte[] { 0xFF, 0x7F, 0x01, 0x80, 0x00, 0x00, 0x00, 0x40 }, CompanionClient.ToPcm16([1f, -1f, 0f, 0.5f]));
+
         Assert.True(await client.SendTranscriptAsync("r1", "what game is this?", "wake_word"));
         await Until(() => !replies.IsEmpty);
         Assert.Equal(new Reply("r1", "You said: what game is this?", "answer", true), replies.Single());
@@ -164,5 +184,6 @@ public class CompanionClientTests
         await run.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(ConnectionState.Unpaired, client.State);
         Assert.False(await client.SendTranscriptAsync("r9", "hello?", "push_to_talk"));
+        await Assert.ThrowsAsync<TranscriptionException>(() => client.TranscribeAsync(new float[16_000], CancellationToken.None));
     }
 }

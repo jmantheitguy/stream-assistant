@@ -21,13 +21,13 @@ public sealed class LocalSettings
     public string? Channel { get; set; }
     /// <summary>-1 is the Windows default microphone.</summary>
     public int MicDevice { get; set; } = -1;
-    public string Model { get; set; } = "base.en";
     public int Sensitivity { get; set; } = 5;
     public bool PushToTalkEnabled { get; set; } = true;
     public Keys PushToTalkKey { get; set; } = Keys.F9;
     public bool PushToTalkCtrl { get; set; } = true;
     public bool PushToTalkAlt { get; set; }
     public bool PushToTalkShift { get; set; }
+    /// <summary>The Windows voice used when ElevenLabs audio is missing; null is the Windows default.</summary>
     public string? Voice { get; set; }
     public int VoiceRate { get; set; }
     public int VoiceVolume { get; set; } = 100;

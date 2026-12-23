@@ -5,32 +5,38 @@ using StreamAssistant.Companion.Core;
 namespace StreamAssistant.Companion;
 
 /// <summary>
-/// `StreamAssistant.exe --selftest report.txt [model]`: speaks a question with a Windows voice,
-/// runs it through the same speech detection, Whisper, and wake word steps as the microphone,
-/// and writes what would have been sent. Used by CI on a Windows machine.
+/// `StreamAssistant.exe --selftest report.txt`: speaks a question with a Windows voice, runs it
+/// through the same speech detection as the microphone, checks the audio fits what the server
+/// accepts, and runs the wake word step on the words the server would send back. It also plays
+/// answer audio through the speaker's decoding and removes old models from a scratch folder.
+/// Used by CI on a Windows machine; nothing here needs the network.
 /// </summary>
 static class SelfTest
 {
-    sealed class Capture : ITranscriptSink, ISpeaker
+    sealed class Capture(List<string> report) : ITranscriber, ITranscriptSink, ISpeaker
     {
         public readonly List<string> Sent = [];
+        public Task<string> TranscribeAsync(float[] samples, CancellationToken ct)
+        {
+            var bytes = CompanionClient.ToPcm16(samples).Length;
+            report.Add($"audio sent: {bytes} bytes ({samples.Length / (double)SpeechSegmenter.SampleRate:0.0} s)");
+            // What ElevenLabs writes for the spoken question; the server sends it back as is.
+            return Task.FromResult(bytes is >= 3_200 and <= 640_000 ? "Proto, what game are we playing today?" : "");
+        }
         public Task<bool> SendTranscriptAsync(string requestId, string text, string via, CancellationToken ct = default)
         {
             Sent.Add($"{via}: {text}");
             return Task.FromResult(true);
         }
-        public Task SpeakAsync(string text, CancellationToken ct) => Task.CompletedTask;
+        public Task SpeakAsync(Reply reply, CancellationToken ct) => Task.CompletedTask;
     }
 
-    public static async Task<int> RunAsync(string reportPath, string model)
+    public static async Task<int> RunAsync(string reportPath)
     {
         var report = new List<string>();
         try
         {
-            var modelPath = await ModelStore.EnsureAsync(model, null, CancellationToken.None);
-            report.Add($"model: {Path.GetFileName(modelPath)}");
             report.Add($"voices: {string.Join(", ", WindowsSpeaker.Voices())}");
-
             var audio = Speak("Proto, what game are we playing today?");
             report.Add($"spoken audio: {audio.Length / (double)SpeechSegmenter.SampleRate:0.0} s");
             var r = new Random(7);
@@ -40,22 +46,27 @@ static class SelfTest
             var utterances = new[] { Quiet(1), audio, Quiet(2) }.SelectMany(p => segmenter.Push(p)).ToList();
             report.Add($"utterances: {utterances.Count}");
 
-            using var whisper = new WhisperTranscriber(modelPath);
-            whisper.SetHint("Proto");
-            var capture = new Capture();
-            var pipeline = new VoicePipeline(new Logging(whisper, report), capture, capture, () => "Proto", () => DateTimeOffset.UtcNow);
+            var capture = new Capture(report);
+            var pipeline = new VoicePipeline(capture, capture, capture, () => "Proto", () => DateTimeOffset.UtcNow);
             foreach (var u in utterances) await pipeline.HandleUtteranceAsync(u, pushToTalk: false);
             report.AddRange(capture.Sent.Select(s => $"sent {s}"));
 
-            // The built-in voice must say an answer clearly enough for Whisper to write it back down.
-            using var voice = await BuiltInVoice.LoadAsync(BuiltInVoice.SpeakerFor(null), null, CancellationToken.None);
-            var (spoken, rate) = voice.Render("Title updated: late night ranked.");
-            report.Add($"built-in voice: {spoken.Length / (double)rate:0.0} s at {rate} Hz");
-            var heardBack = await whisper.TranscribeAsync(Resample(spoken, rate, SpeechSegmenter.SampleRate), CancellationToken.None);
-            report.Add($"whisper heard the voice: {heardBack}");
+            // Answer audio arrives as 16-bit PCM; half volume halves every sample.
+            using var speaker = new AnswerSpeaker(new WindowsSpeaker(), 50);
+            var decoded = speaker.Samples([0x00, 0x40, 0x00, 0xC0]);
+            report.Add($"answer audio decoded: {string.Join(", ", decoded)}");
 
-            var ok = capture.Sent.Count == 1 && capture.Sent[0].StartsWith("wake_word: ") && capture.Sent[0].Contains("game", StringComparison.OrdinalIgnoreCase)
-                && heardBack.Contains("late night", StringComparison.OrdinalIgnoreCase);
+            var scratch = Path.Combine(Path.GetTempPath(), $"sa-selftest-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(Path.Combine(scratch, "models"));
+            File.WriteAllBytes(Path.Combine(scratch, "models", "ggml-base.en.bin"), new byte[2 * 1024 * 1024]);
+            Directory.CreateDirectory(Path.Combine(scratch, "voices", "piper"));
+            var freed = AnswerSpeaker.RemoveOldModels(scratch);
+            var leftover = Directory.EnumerateFileSystemEntries(scratch).Count();
+            Directory.Delete(scratch, true);
+            report.Add($"old models removed: {freed} MB, {leftover} left");
+
+            var ok = utterances.Count == 1 && capture.Sent is ["wake_word: what game are we playing today?"]
+                && decoded is [0.25f, -0.25f] && freed == 2 && leftover == 0;
             report.Add(ok ? "PASS" : "FAIL");
             return ok ? 0 : 1;
         }
@@ -70,30 +81,7 @@ static class SelfTest
         }
     }
 
-    sealed class Logging(ITranscriber inner, List<string> report) : ITranscriber
-    {
-        public async Task<string> TranscribeAsync(float[] samples, CancellationToken ct)
-        {
-            var text = await inner.TranscribeAsync(samples, ct);
-            report.Add($"whisper heard: {text}");
-            return text;
-        }
-    }
-
-    static float[] Resample(float[] input, int from, int to)
-    {
-        var output = new float[(int)((long)input.Length * to / from)];
-        for (var i = 0; i < output.Length; i++)
-        {
-            var x = (double)i * from / to;
-            var j = (int)x;
-            var next = Math.Min(j + 1, input.Length - 1);
-            output[i] = (float)(input[j] + (input[next] - input[j]) * (x - j));
-        }
-        return output;
-    }
-
-        static float[] Speak(string text)
+    static float[] Speak(string text)
     {
         using var synth = new SpeechSynthesizer();
         using var stream = new MemoryStream();

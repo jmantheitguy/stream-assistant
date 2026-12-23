@@ -2,16 +2,16 @@ using System.Text.RegularExpressions;
 
 namespace StreamAssistant.Companion.Core;
 
-/// <summary>Turns speech into text. On Windows this is Whisper, running on the PC.</summary>
+/// <summary>Turns speech into text. In the app this is the server, which uses ElevenLabs.</summary>
 public interface ITranscriber
 {
     Task<string> TranscribeAsync(float[] samples, CancellationToken ct);
 }
 
-/// <summary>Reads text aloud. On Windows this is a built-in Windows voice.</summary>
+/// <summary>Reads an answer aloud: the ElevenLabs audio sent with it, or a Windows voice without it.</summary>
 public interface ISpeaker
 {
-    Task SpeakAsync(string text, CancellationToken ct);
+    Task SpeakAsync(Reply reply, CancellationToken ct);
 }
 
 /// <summary>Where questions go: the server connection.</summary>
@@ -35,7 +35,7 @@ public sealed partial class VoicePipeline(ITranscriber transcriber, ITranscriptS
 
     /// <summary>The wake word was heard on its own; the app plays a sound.</summary>
     public event Action? Woke;
-    /// <summary>What Whisper wrote down for each utterance, before any wake word check (empty when it found no words).</summary>
+    /// <summary>What was written down for each utterance, before any wake word check (empty when it found no words).</summary>
     public event Action<string>? Heard;
     /// <summary>A question or command went to the server.</summary>
     public event Action<string>? Sent;
@@ -44,7 +44,7 @@ public sealed partial class VoicePipeline(ITranscriber transcriber, ITranscriptS
 
     public bool Speaking => Volatile.Read(ref _speaking) > 0;
 
-    // Whisper writes tags like [BLANK_AUDIO], (music), or *laughs* for non-speech.
+    // Speech to text writes tags like [BLANK_AUDIO], (music), or *laughs* for non-speech.
     [GeneratedRegex(@"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*")]
     private static partial Regex NonSpeech();
 
@@ -86,7 +86,7 @@ public sealed partial class VoicePipeline(ITranscriber transcriber, ITranscriptS
     {
         if (!reply.Speak) return;
         Interlocked.Increment(ref _speaking);
-        try { await speaker.SpeakAsync(reply.Text, ct); }
+        try { await speaker.SpeakAsync(reply, ct); }
         finally { Interlocked.Decrement(ref _speaking); }
     }
 }

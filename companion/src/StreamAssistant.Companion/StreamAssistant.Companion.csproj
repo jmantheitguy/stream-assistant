@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The Windows tray app: microphone, Whisper, Windows voices, hotkey, settings window. -->
+  <!-- The Windows tray app: microphone, answer playback, Windows voices, hotkey, settings window. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -10,23 +10,18 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <!-- Hotkey.cs uses source-generated Windows API calls. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <!-- One .exe with .NET and Whisper inside: nothing to install. -->
+    <!-- One .exe with .NET inside: nothing to install. -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
-    <!-- Unpack everything to one folder on first run: Whisper.net finds its native
-         libraries under runtimes/ next to AppContext.BaseDirectory. -->
+    <!-- Unpack any native libraries on first run, so the exe stays the only file. -->
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\StreamAssistant.Companion.Core\StreamAssistant.Companion.Core.csproj" />
-    <PackageReference Include="Whisper.net" Version="1.9.6" />
-    <PackageReference Include="Whisper.net.Runtime" Version="1.9.6" />
     <PackageReference Include="NAudio.WinMM" Version="3.4.0" />
     <PackageReference Include="System.Speech" Version="10.0.16" />
-    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.13.8" />
-    <PackageReference Include="SharpZipLib" Version="1.4.2" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="app.ico" />

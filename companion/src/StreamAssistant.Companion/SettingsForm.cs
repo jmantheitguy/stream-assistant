@@ -5,7 +5,8 @@ namespace StreamAssistant.Companion;
 
 /// <summary>
 /// The settings window: pair with a code from the dashboard's Voice page, then pick the mic,
-/// speech model, push-to-talk key, and voice. Wake word and reply options live on the dashboard.
+/// push-to-talk key, volume, and a backup Windows voice. The wake word, the ElevenLabs voice, and
+/// reply options live on the dashboard.
 /// </summary>
 public sealed class SettingsForm : Form
 {
@@ -19,7 +20,6 @@ public sealed class SettingsForm : Form
     readonly Button _pair = new() { Text = "Pair", AutoSize = true };
     readonly Button _unpair = new() { Text = "Unpair this PC", AutoSize = true };
     readonly ComboBox _mic = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 320 };
-    readonly ComboBox _model = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 320 };
     readonly TrackBar _sensitivity = new() { Minimum = 1, Maximum = 10, Width = 320, TickFrequency = 1 };
     readonly CheckBox _pttOn = new() { Text = "Push-to-talk key", AutoSize = true };
     readonly CheckBox _ctrl = new() { Text = "Ctrl", AutoSize = true };
@@ -77,15 +77,14 @@ public sealed class SettingsForm : Form
 
         Heading("Listening");
         Row("Microphone", _mic);
-        Row("Speech model", _model);
         Row("Sensitivity", _sensitivity);
         Row("", Flow(_pttOn, _ctrl, _alt, _shift, _key));
 
         Heading("Speaking");
-        Row("Voice", _voice);
-        Row("Speed", _rate);
         Row("Volume", _volume);
-        Row("", new Label { Text = "Built-in voices: Piper LibriTTS-R (CC BY 4.0), run on this PC.", AutoSize = true, ForeColor = SystemColors.GrayText });
+        Row("Backup voice", _voice);
+        Row("Backup speed", _rate);
+        Row("", new Label { Text = "Answers use the ElevenLabs voice picked on the dashboard.\nThe backup Windows voice reads them if ElevenLabs can't.", AutoSize = true, ForeColor = SystemColors.GrayText });
 
         Heading("Windows");
         Row("", _startup);
@@ -116,8 +115,6 @@ public sealed class SettingsForm : Form
         try { _mic.Items.AddRange([.. MicCapture.Devices()]); } catch (Exception ex) { TrayApp.Log($"Listing microphones failed: {ex.Message}"); }
         _mic.SelectedIndex = Math.Clamp(_s.MicDevice + 1, 0, _mic.Items.Count - 1);
 
-        foreach (var m in ModelStore.Models) _model.Items.Add(m.Label);
-        _model.SelectedIndex = Math.Max(0, Array.FindIndex(ModelStore.Models, m => m.Name == _s.Model));
         _sensitivity.Value = Math.Clamp(_s.Sensitivity, 1, 10);
 
         _key.Items.AddRange([.. Enumerable.Range(1, 12).Select(i => (object)$"F{i}")]);
@@ -128,10 +125,9 @@ public sealed class SettingsForm : Form
         _shift.Checked = _s.PushToTalkShift;
         _pttOn.Checked = _s.PushToTalkEnabled;
 
-        foreach (var v in BuiltInVoice.Choices) _voice.Items.Add(v.Label);
+        _voice.Items.Add("Windows default");
         _voice.Items.AddRange([.. WindowsSpeaker.Voices()]);
-        var builtIn = Array.FindIndex(BuiltInVoice.Choices, v => v.Id == _s.Voice);
-        _voice.SelectedIndex = builtIn >= 0 ? builtIn : _s.Voice is not null && _voice.Items.Contains(_s.Voice) ? _voice.Items.IndexOf(_s.Voice) : 0;
+        _voice.SelectedIndex = _s.Voice is not null && _voice.Items.Contains(_s.Voice) ? _voice.Items.IndexOf(_s.Voice) : 0;
         _rate.Value = Math.Clamp(_s.VoiceRate, -10, 10);
         _volume.Value = Math.Clamp(_s.VoiceVolume, 0, 100);
 
@@ -200,14 +196,13 @@ public sealed class SettingsForm : Form
         if (!TryServer(out var server)) return;
         _s.ServerUrl = server.GetLeftPart(UriPartial.Authority);
         _s.MicDevice = _mic.SelectedIndex - 1;
-        _s.Model = ModelStore.Models[Math.Max(0, _model.SelectedIndex)].Name;
         _s.Sensitivity = _sensitivity.Value;
         _s.PushToTalkEnabled = _pttOn.Checked;
         _s.PushToTalkKey = Enum.Parse<Keys>((string)_key.SelectedItem!);
         _s.PushToTalkCtrl = _ctrl.Checked;
         _s.PushToTalkAlt = _alt.Checked;
         _s.PushToTalkShift = _shift.Checked;
-        _s.Voice = _voice.SelectedIndex < BuiltInVoice.Choices.Length ? BuiltInVoice.Choices[Math.Max(0, _voice.SelectedIndex)].Id : (string)_voice.SelectedItem!;
+        _s.Voice = _voice.SelectedIndex <= 0 ? null : (string)_voice.SelectedItem!;
         _s.VoiceRate = _rate.Value;
         _s.VoiceVolume = _volume.Value;
         _s.Save();

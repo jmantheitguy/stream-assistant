@@ -18,9 +18,9 @@ public class VoicePipelineTests
             if (Connected) Sent.Add((text, via));
             return Task.FromResult(Connected);
         }
-        public async Task SpeakAsync(string text, CancellationToken ct)
+        public async Task SpeakAsync(Reply reply, CancellationToken ct)
         {
-            Spoken.Add(text);
+            Spoken.Add(reply.Text);
             if (Talking is not null) await Talking.Task;
         }
     }
