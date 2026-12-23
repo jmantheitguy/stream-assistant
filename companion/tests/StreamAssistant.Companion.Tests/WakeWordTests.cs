@@ -11,12 +11,16 @@ public class WakeWordTests
     [InlineData("Pro to. Change the title to Late Night.", "Change the title to Late Night.")] // split in two
     [InlineData("proto", "")]
     [InlineData("Proto.", "")]
+    [InlineData("Protow, what's the title?", "what's the title?")] // as Whisper wrote it under Wine
+    [InlineData("Broto, clip that", "clip that")]
     public void FindsTheWakeWordAtTheStart(string heard, string expected) =>
         Assert.Equal(expected, WakeWord.Match(heard, "Proto"));
 
     [Theory]
     [InlineData("I told Proto about it")] // mentioned, not addressed
     [InlineData("Photo of the day")] // one letter off a short wake word
+    [InlineData("Pronto, guys")] // a letter added in the middle
+    [InlineData("Protos2 is out")] // a trailing digit, not a slip
     [InlineData("Hey you, Proto, listen")] // "you" is not a filler
     [InlineData("")]
     public void IgnoresSpeechThatIsNotAddressedToIt(string heard) =>

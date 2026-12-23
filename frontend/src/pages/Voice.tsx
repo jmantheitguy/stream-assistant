@@ -110,7 +110,7 @@ export default function VoicePage() {
               <span className="grid size-6 shrink-0 place-items-center rounded-full bg-violet-500/20 text-xs font-semibold text-violet-200">1</span>
               <div className="min-w-0 flex-1">
                 <p className="font-medium">Download the app and run it</p>
-                <p className="mt-0.5 text-xs text-muted">One file for Windows 10 and 11. Nothing to install. The first start downloads the speech model (about 140 MB).</p>
+                <p className="mt-0.5 text-xs text-muted">One file for Windows 10 and 11. Nothing to install. The first start downloads its speech and voice models (about 220 MB).</p>
                 <a href={DOWNLOAD_URL} className="mt-2 inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong bg-panel-2 px-3.5 text-[13px] font-medium hover:border-faint">
                   <Download size={15} /> StreamAssistant.exe
                 </a>
@@ -193,7 +193,7 @@ export default function VoicePage() {
           />
         </div>
         <div className="mt-4 max-w-xl divide-y divide-line border-t border-line">
-          <Toggle title="Read answers aloud" help="Uses a voice built into Windows. Pick the voice in the app’s settings." checked={form.speak_replies} onChange={(v) => set('speak_replies', v)} disabled={!canEdit} />
+          <Toggle title="Read answers aloud" help="Uses the app’s own natural voice, which runs on your PC. Pick a voice in the app’s settings." checked={form.speak_replies} onChange={(v) => set('speak_replies', v)} disabled={!canEdit} />
           <Toggle title="Also post answers in chat" help="Viewers see what you asked and what it said back." checked={form.post_to_chat} onChange={(v) => set('post_to_chat', v)} disabled={!canEdit} />
         </div>
       </Card>

@@ -85,6 +85,7 @@ public sealed class SettingsForm : Form
         Row("Voice", _voice);
         Row("Speed", _rate);
         Row("Volume", _volume);
+        Row("", new Label { Text = "Built-in voices: Piper LibriTTS-R (CC BY 4.0), run on this PC.", AutoSize = true, ForeColor = SystemColors.GrayText });
 
         Heading("Windows");
         Row("", _startup);
@@ -127,10 +128,10 @@ public sealed class SettingsForm : Form
         _shift.Checked = _s.PushToTalkShift;
         _pttOn.Checked = _s.PushToTalkEnabled;
 
-        _voice.Items.Add("Windows default");
-        try { _voice.Items.AddRange([.. WindowsSpeaker.Voices()]); } catch (Exception ex) { TrayApp.Log($"Listing voices failed: {ex.Message}"); }
-        _voice.SelectedItem = _s.Voice ?? "Windows default";
-        if (_voice.SelectedIndex < 0) _voice.SelectedIndex = 0;
+        foreach (var v in BuiltInVoice.Choices) _voice.Items.Add(v.Label);
+        _voice.Items.AddRange([.. WindowsSpeaker.Voices()]);
+        var builtIn = Array.FindIndex(BuiltInVoice.Choices, v => v.Id == _s.Voice);
+        _voice.SelectedIndex = builtIn >= 0 ? builtIn : _s.Voice is not null && _voice.Items.Contains(_s.Voice) ? _voice.Items.IndexOf(_s.Voice) : 0;
         _rate.Value = Math.Clamp(_s.VoiceRate, -10, 10);
         _volume.Value = Math.Clamp(_s.VoiceVolume, 0, 100);
 
@@ -206,7 +207,7 @@ public sealed class SettingsForm : Form
         _s.PushToTalkCtrl = _ctrl.Checked;
         _s.PushToTalkAlt = _alt.Checked;
         _s.PushToTalkShift = _shift.Checked;
-        _s.Voice = _voice.SelectedIndex <= 0 ? null : (string)_voice.SelectedItem!;
+        _s.Voice = _voice.SelectedIndex < BuiltInVoice.Choices.Length ? BuiltInVoice.Choices[Math.Max(0, _voice.SelectedIndex)].Id : (string)_voice.SelectedItem!;
         _s.VoiceRate = _rate.Value;
         _s.VoiceVolume = _volume.Value;
         _s.Save();

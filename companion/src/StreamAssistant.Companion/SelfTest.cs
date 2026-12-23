@@ -47,7 +47,15 @@ static class SelfTest
             foreach (var u in utterances) await pipeline.HandleUtteranceAsync(u, pushToTalk: false);
             report.AddRange(capture.Sent.Select(s => $"sent {s}"));
 
-            var ok = capture.Sent.Count == 1 && capture.Sent[0].StartsWith("wake_word: ") && capture.Sent[0].Contains("game", StringComparison.OrdinalIgnoreCase);
+            // The built-in voice must say an answer clearly enough for Whisper to write it back down.
+            using var voice = await BuiltInVoice.LoadAsync(BuiltInVoice.SpeakerFor(null), null, CancellationToken.None);
+            var (spoken, rate) = voice.Render("Title updated: late night ranked.");
+            report.Add($"built-in voice: {spoken.Length / (double)rate:0.0} s at {rate} Hz");
+            var heardBack = await whisper.TranscribeAsync(Resample(spoken, rate, SpeechSegmenter.SampleRate), CancellationToken.None);
+            report.Add($"whisper heard the voice: {heardBack}");
+
+            var ok = capture.Sent.Count == 1 && capture.Sent[0].StartsWith("wake_word: ") && capture.Sent[0].Contains("game", StringComparison.OrdinalIgnoreCase)
+                && heardBack.Contains("late night", StringComparison.OrdinalIgnoreCase);
             report.Add(ok ? "PASS" : "FAIL");
             return ok ? 0 : 1;
         }
@@ -72,7 +80,20 @@ static class SelfTest
         }
     }
 
-    static float[] Speak(string text)
+    static float[] Resample(float[] input, int from, int to)
+    {
+        var output = new float[(int)((long)input.Length * to / from)];
+        for (var i = 0; i < output.Length; i++)
+        {
+            var x = (double)i * from / to;
+            var j = (int)x;
+            var next = Math.Min(j + 1, input.Length - 1);
+            output[i] = (float)(input[j] + (input[next] - input[j]) * (x - j));
+        }
+        return output;
+    }
+
+        static float[] Speak(string text)
     {
         using var synth = new SpeechSynthesizer();
         using var stream = new MemoryStream();

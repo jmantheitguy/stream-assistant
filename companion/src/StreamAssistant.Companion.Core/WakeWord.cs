@@ -5,7 +5,8 @@ namespace StreamAssistant.Companion.Core;
 /// <summary>
 /// Finds the wake word at the start of what Whisper wrote down, such as "Hey Proto, what game is this?".
 /// Whisper may split or hyphenate a name ("Pro-to", "Pro to"), and longer wake words may come out
-/// a letter off. Short ones must match exactly, or everyday words would set it off ("photo" for
+/// a letter off. Short ones only allow the slips Whisper makes most, a trailing letter ("Protow")
+/// or a voiced first sound ("Broto"), since other near misses are everyday words ("photo" for
 /// "Proto"); the app gives Whisper the wake word as a hint so it spells it right.
 /// </summary>
 public static partial class WakeWord
@@ -46,9 +47,16 @@ public static partial class WakeWord
         return null;
     }
 
+    static readonly string[] SoundAlikes = ["pb", "td", "kg", "cg", "fv", "sz"];
+
     static bool Close(string heard, string target)
     {
         if (heard == target) return true;
+        if (target.Length is >= 4 and < 6)
+        {
+            if (heard.Length == target.Length + 1 && heard.StartsWith(target) && char.IsLetter(heard[^1])) return true;
+            if (heard.Length == target.Length && heard[1..] == target[1..] && SoundAlikes.Any(p => p.Contains(heard[0]) && p.Contains(target[0]))) return true;
+        }
         var allowed = target.Length >= 10 ? 2 : target.Length >= 6 ? 1 : 0;
         return allowed > 0 && Math.Abs(heard.Length - target.Length) <= allowed && Distance(heard, target) <= allowed;
     }

@@ -14,7 +14,7 @@ Stream Assistant is one Bun + Hono service that also serves the compiled React d
  AI providers  ◄──HTTPS── outbound calls only
 ```
 
-The Twitch chatbot runs entirely in the cloud service, so it keeps working when the companion is offline. The companion handles only what must be local: the microphone, speech recognition (Whisper), and text-to-speech (Windows voices). OBS, Streamer.bot, and Mix It Up would join it later.
+The Twitch chatbot runs entirely in the cloud service, so it keeps working when the companion is offline. The companion handles only what must be local: the microphone, speech recognition (Whisper), and text-to-speech (a bundled Piper neural voice). OBS, Streamer.bot, and Mix It Up would join it later.
 
 ## Decisions
 
@@ -31,7 +31,7 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 | Model prices | `model_prices` table with `effective_from`, seeded by migration | No price or model ID is hardcoded in application logic; a price change is a new row. Money is computed as integer micro-dollars, so sums are exact. |
 | Budget | Reserve worst case before a call, settle to actual after, under a row lock | Concurrent requests, including on several instances, cannot overspend. |
 | Prompt layout | Stable developer prompt first, chat as JSON in a user message | Lets providers cache the prefix, and keeps viewer text out of the instruction channel. |
-| Desktop app | .NET 10 WinForms tray app, published as one self-contained `StreamAssistant.exe` | Nothing to install: .NET, whisper.cpp (through Whisper.net), and the tray UI are inside the file. WinForms gives a tray icon, a settings window, and a global hotkey with little code, and Windows' built-in voices (System.Speech) speak answers with no download or cost. |
+| Desktop app | .NET 10 WinForms tray app, published as one self-contained `StreamAssistant.exe` | Nothing to install: .NET, whisper.cpp (through Whisper.net), and the tray UI are inside the file. WinForms gives a tray icon, a settings window, and a global hotkey with little code, and a Piper neural voice (LibriTTS-R, CC BY 4.0) run by sherpa-onnx speaks answers the same way on every PC, with Windows voices as a choice and a fallback. |
 | Speech recognition | Whisper on the streamer's PC (`base.en` by default, `tiny.en` and `small.en` selectable), model downloaded on first run | Keeps voice free: no per-minute transcription bill, and no audio leaves the PC. |
 | Twitch chat transport | EventSub over WebSocket from the app, one connection per channel with replies on, using the bot's token | No public webhook endpoint or secret rotation needed for one instance; conduits later for scale. Replies go out through Helix as the bot, threaded under the message they answer. |
 | Stream context | Title, category, and uptime from Helix, cached for a minute, sent as JSON in the user message | The developer prompt stays identical between requests for caching, and the streamer-set title stays data. |

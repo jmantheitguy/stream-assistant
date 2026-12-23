@@ -23,7 +23,7 @@ public sealed class TrayApp : ApplicationContext
     CancellationTokenSource? _run;
     CompanionClient? _client;
     WhisperTranscriber? _whisper;
-    WindowsSpeaker? _speaker;
+    IDisposable? _speaker;
     MicCapture? _mic;
     VoicePipeline? _pipeline;
     Channel<(float[] Audio, bool PushToTalk)>? _queue;
@@ -79,11 +79,11 @@ public sealed class TrayApp : ApplicationContext
 
             _whisper = new WhisperTranscriber(modelPath);
             _whisper.SetHint("Assistant");
-            _speaker = new WindowsSpeaker();
-            _speaker.Configure(_settings.Voice, _settings.VoiceRate, _settings.VoiceVolume);
+            ISpeaker speaker = await CreateSpeakerAsync(cts.Token);
+            if (cts.IsCancellationRequested) return;
 
             var client = _client = new CompanionClient(new Uri(_settings.ServerUrl), _settings.DeviceId!, _settings.Secret ?? "", Version);
-            var pipeline = _pipeline = new VoicePipeline(_whisper, client, _speaker, () => client.Settings?.WakeWord ?? "Assistant", () => DateTimeOffset.UtcNow);
+            var pipeline = _pipeline = new VoicePipeline(_whisper, client, speaker, () => client.Settings?.WakeWord ?? "Assistant", () => DateTimeOffset.UtcNow);
             pipeline.Woke += () => SystemSounds.Asterisk.Play();
             // Shows whether the mic or the wake word is the problem when nothing gets asked.
             pipeline.Heard += h => Log(h.Length == 0 ? "Heard speech, but no words" : $"Heard: \"{h}\"");
@@ -128,6 +128,34 @@ public sealed class TrayApp : ApplicationContext
             Log($"Start failed: {ex}");
             SetStatus("Couldn't start. See the log.");
             Balloon("Stream Assistant couldn't start", ex.Message);
+        }
+    }
+
+    /// <summary>The built-in voice unless the streamer picked a Windows voice; a Windows voice if the built-in one can't load.</summary>
+    async Task<ISpeaker> CreateSpeakerAsync(CancellationToken ct)
+    {
+        if (!BuiltInVoice.IsBuiltIn(_settings.Voice) && WindowsSpeaker.Voices().Contains(_settings.Voice))
+        {
+            var windows = new WindowsSpeaker();
+            windows.Configure(_settings.Voice, _settings.VoiceRate, _settings.VoiceVolume);
+            _speaker = windows;
+            return windows;
+        }
+        try
+        {
+            var download = new Progress<double>(p => SetStatus($"Downloading voice… {p:P0}"));
+            var builtIn = await BuiltInVoice.LoadAsync(BuiltInVoice.SpeakerFor(_settings.Voice), download, ct);
+            builtIn.Configure(_settings.VoiceRate, _settings.VoiceVolume);
+            _speaker = builtIn;
+            return builtIn;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log($"Built-in voice failed, using a Windows voice: {ex.Message}");
+            var windows = new WindowsSpeaker();
+            windows.Configure(null, _settings.VoiceRate, _settings.VoiceVolume);
+            _speaker = windows;
+            return windows;
         }
     }
 

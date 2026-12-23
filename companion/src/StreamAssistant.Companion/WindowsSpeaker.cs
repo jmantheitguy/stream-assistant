@@ -10,10 +10,15 @@ public sealed class WindowsSpeaker : ISpeaker, IDisposable
 
     public WindowsSpeaker() => _synth.SetOutputToDefaultAudioDevice();
 
+    /// <summary>Installed voices. Empty under Wine, which has none.</summary>
     public static string[] Voices()
     {
-        using var s = new SpeechSynthesizer();
-        return s.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToArray();
+        try
+        {
+            using var s = new SpeechSynthesizer();
+            return s.GetInstalledVoices().Where(v => v.Enabled && !string.IsNullOrEmpty(v.VoiceInfo?.Name)).Select(v => v.VoiceInfo.Name).ToArray();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return []; }
     }
 
     public void Configure(string? voice, int rate, int volume)
