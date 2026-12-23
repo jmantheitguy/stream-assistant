@@ -13,7 +13,8 @@ import { log } from './log'
 import { adminRoutes } from './routes/admin'
 import { authRoutes } from './routes/auth'
 import { chatRoutes } from './routes/chat'
-import { idle as discordIdle } from './discord'
+import { configured as discordConfigured, idle as discordIdle } from './discord'
+import { DiscordPresence, statusText } from './discord-gateway'
 import { discordCallback, tenantDiscordRoutes } from './routes/discord'
 import { playgroundRoutes } from './routes/playground'
 import { settingsRoutes } from './routes/settings'
@@ -115,7 +116,14 @@ if (import.meta.main) {
   startDailyCleanup()
 
   // Live chat: start and stop each channel's connection to match its settings and accounts.
-  const syncChat = () => chatBots.sync().catch((err) => log.error('Chat bot sync failed', { exc: err }))
+  // Shows the Discord bot as online, with how many channels' chats it is in. Clip posts don't depend on it.
+  const presence = discordConfigured() ? new DiscordPresence(config.DISCORD_BOT_TOKEN!) : null
+  presence?.start()
+  const syncChat = () =>
+    chatBots
+      .sync()
+      .catch((err) => log.error('Chat bot sync failed', { exc: err }))
+      .finally(() => presence?.setStatus(statusText(chatBots.connectedCount())))
   setInterval(syncChat, 30_000)
   void syncChat()
 
@@ -123,6 +131,7 @@ if (import.meta.main) {
   process.on('SIGTERM', async () => {
     log.info('Shutting down', { event: 'app.stop' })
     chatBots.stopAll()
+    presence?.stop()
     await server.stop()
     await discordIdle()
     process.exit(0)

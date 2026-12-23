@@ -299,10 +299,13 @@ test('turning chat on connects, subscribes as the bot, and replies to live messa
   chatbotDeps.eventsubUrl = twitch.url
   try {
     expect((await s.getJson(s.path('/chat'))).state).toBe('off')
+    expect(chatBots.connectedCount()).toBe(0)
     const settings = (await s.getJson(s.path('/chat'))).settings
     const r = await s.send('PUT', s.path('/chat'), { ...settings, enabled: true })
     expect(r.status).toBe(200)
     await until(async () => (await s.getJson(s.path('/chat'))).state === 'connected')
+    // The Discord status counts this channel.
+    expect(chatBots.connectedCount()).toBe(1)
     expect(subscriptions).toEqual([
       {
         auth: 'Bearer bot-token',
@@ -322,6 +325,7 @@ test('turning chat on connects, subscribes as the bot, and replies to live messa
     await s.send('PUT', s.path('/chat'), { ...settings, enabled: false })
     await until(() => twitch.open().length === 0)
     expect((await s.getJson(s.path('/chat'))).state).toBe('off')
+    expect(chatBots.connectedCount()).toBe(0)
   } finally {
     twitch.server.stop(true)
   }

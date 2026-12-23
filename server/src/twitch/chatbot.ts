@@ -337,6 +337,13 @@ export class ChatBots {
     return this.running.get(tenantId)?.status ?? null
   }
 
+  /** Channels whose Twitch chat the bot is reading right now. */
+  connectedCount(): number {
+    let n = 0
+    for (const r of this.running.values()) if (r.status.state === 'connected') n++
+    return n
+  }
+
   /** Starts and stops connections to match the database. Safe to call any time. */
   async sync(): Promise<void> {
     const c = schema.twitchConnections

@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm'
 import { config } from '../src/config'
 import { db, schema } from '../src/db'
 import * as discord from '../src/discord'
+import { DiscordPresence, gatewayTiming, statusText } from '../src/discord-gateway'
 import * as oauth from '../src/twitch/oauth'
 import { type Client, makeUser, setupStreamer, signIn } from './helpers'
 
@@ -170,5 +171,86 @@ test('the Discord permission gates every change, and without the bot configured 
     expect(calls.some((c) => c.url.endsWith('/messages'))).toBe(false)
   } finally {
     config.DISCORD_BOT_TOKEN = saved
+  }
+})
+
+async function until(check: () => boolean, ms = 4000) {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out')
+    await Bun.sleep(20)
+  }
+}
+
+/** A stand-in for Discord's Gateway: says hello, records what the bot sends, and acks heartbeats when told to. */
+function fakeGateway(opts: { ack: boolean; closeWith?: number }) {
+  const sent: { conn: number; op: number; d: any }[] = []
+  let conns = 0
+  const server = Bun.serve<{ conn: number }, never>({
+    port: 0,
+    fetch: (req, srv) => (srv.upgrade(req, { data: { conn: ++conns } }) ? undefined : new Response('no', { status: 400 })),
+    websocket: {
+      open(ws) {
+        if (opts.closeWith) return void ws.close(opts.closeWith, 'Authentication failed.')
+        ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 60 }, s: null, t: null }))
+      },
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw))
+        sent.push({ conn: ws.data.conn, op: msg.op, d: msg.d })
+        if (msg.op === 2) ws.send(JSON.stringify({ op: 0, d: { v: 10 }, s: 1, t: 'READY' }))
+        if (msg.op === 1 && opts.ack) ws.send(JSON.stringify({ op: 11, d: null, s: null, t: null }))
+      },
+    },
+  })
+  return { url: `ws://localhost:${server.port}`, sent, server, connections: () => conns }
+}
+
+test('the bot goes online, keeps heartbeating, and updates its stream count only when it changes', async () => {
+  const gw = fakeGateway({ ack: true })
+  const presence = new DiscordPresence('bot-token', gw.url)
+  presence.start()
+  try {
+    await until(() => gw.sent.filter((m) => m.op === 1).length >= 3)
+    const identify = gw.sent.find((m) => m.op === 2)!.d
+    expect(identify.token).toBe('bot-token')
+    // No events requested, so no privileged intents are needed.
+    expect(identify.intents).toBe(0)
+    expect(identify.presence).toMatchObject({ status: 'online', activities: [{ type: 4, state: 'Active in 0 streams' }] })
+    // Heartbeats after READY carry its sequence number.
+    expect(gw.sent.filter((m) => m.op === 1).at(-1)!.d).toBe(1)
+    expect(gw.connections()).toBe(1)
+
+    presence.setStatus(statusText(1))
+    presence.setStatus(statusText(1))
+    presence.setStatus(statusText(3))
+    await until(() => gw.sent.filter((m) => m.op === 3).length >= 2)
+    await Bun.sleep(100)
+    expect(gw.sent.filter((m) => m.op === 3).map((m) => m.d.activities[0].state)).toEqual(['Active in 1 stream', 'Active in 3 streams'])
+  } finally {
+    presence.stop()
+    gw.server.stop(true)
+  }
+})
+
+test('an unanswered heartbeat reconnects, and a refused token stops retrying', async () => {
+  const saved = { ...gatewayTiming }
+  Object.assign(gatewayTiming, { firstBackoffMs: 20 })
+  const silent = fakeGateway({ ack: false })
+  const refused = fakeGateway({ ack: true, closeWith: 4004 })
+  const a = new DiscordPresence('bot-token', silent.url)
+  const b = new DiscordPresence('bad-token', refused.url)
+  a.start()
+  b.start()
+  try {
+    // A fresh connection identifies again.
+    await until(() => silent.sent.some((m) => m.op === 2 && m.conn === 2))
+    await Bun.sleep(300)
+    expect(refused.connections()).toBe(1)
+  } finally {
+    a.stop()
+    b.stop()
+    Object.assign(gatewayTiming, saved)
+    silent.server.stop(true)
+    refused.server.stop(true)
   }
 })

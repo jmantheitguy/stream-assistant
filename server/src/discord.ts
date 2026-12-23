@@ -1,5 +1,5 @@
 // Discord bot that posts each new clip to a text channel in the streamer's own server.
-// It only uses REST calls with the bot token; no Gateway connection stays open.
+// Posts use REST calls with the bot token. discord-gateway.ts keeps the bot shown as online.
 // Docs: https://docs.discord.com/developers/topics/oauth2#advanced-bot-authorization
 //       https://docs.discord.com/developers/resources/message#create-message
 
