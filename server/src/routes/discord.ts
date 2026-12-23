@@ -21,6 +21,7 @@ function out(c: typeof d.$inferSelect | undefined) {
     guild_name: c?.guildName ?? null,
     channel_id: c?.channelId ?? null,
     channel_name: c?.channelName ?? null,
+    bot_name: c?.botName ?? null,
     last_posted_at: c?.lastPostedAt ?? null,
     problem: c?.lastError ?? null,
   }
@@ -44,6 +45,8 @@ async function connected(tenantId: string) {
 }
 
 const ChannelBody = z.object({ channel_id: z.string().regex(/^\d{1,32}$/) })
+// Discord nicknames are 1 to 32 characters. Empty goes back to the bot's account name.
+const BotNameBody = z.object({ name: z.string().trim().max(32) })
 
 /** Routes under /api/tenants/:tenantId/discord. */
 export const tenantDiscordRoutes = new Hono<AppEnv>()
@@ -83,12 +86,27 @@ export const tenantDiscordRoutes = new Hono<AppEnv>()
     return c.json(out(row))
   })
 
+  .put('/bot-name', allowedTo('discord'), async (c) => {
+    const body = await parseBody(c, BotNameBody)
+    const { tenantId } = c.get('access')
+    const conn = await connected(tenantId)
+    const name = body.name || null
+    // Discord first, so the dashboard only shows a name the server accepted.
+    await call(() => discord.setNickname(conn.guildId, name))
+    const [row] = await db.transaction(async (tx) => {
+      const rows = await tx.update(d).set({ botName: name }).where(eq(d.tenantId, tenantId)).returning()
+      await audit(tx, 'discord.bot_named', { actorUserId: c.get('auth').user.id, tenantId, ip: clientIp(c), details: { guild: conn.guildName, name } })
+      return rows
+    })
+    return c.json(out(row))
+  })
+
   .post('/test', allowedTo('discord'), async (c) => {
     const { tenantId } = c.get('access')
     const conn = await connected(tenantId)
     if (!conn.channelId) throw new HttpError(409, 'Choose a channel first')
     try {
-      await call(() => discord.post(conn.channelId!, '👋 Stream Assistant will post new clips in this channel.'))
+      await call(() => discord.post(conn.channelId!, `👋 ${conn.botName ?? 'Stream Assistant'} will post new clips in this channel.`))
     } catch (err) {
       await db.update(d).set({ lastError: (err as Error).message.slice(0, 300) }).where(eq(d.tenantId, tenantId))
       throw err
@@ -132,7 +150,7 @@ export const discordCallback = new Hono<AppEnv>().get('/callback', requireAuth, 
     return back(c, { discord_error: err instanceof Error ? err.message : 'Adding the bot failed.' })
   }
 
-  const previous = await db.transaction(async (tx) => {
+  const { previous, keptName } = await db.transaction(async (tx) => {
     const [existing] = await tx.select().from(d).where(eq(d.tenantId, tenantId)).for('update')
     const sameGuild = existing?.guildId === guild.id
     const values = {
@@ -141,14 +159,18 @@ export const discordCallback = new Hono<AppEnv>().get('/callback', requireAuth, 
       // A different server starts without a channel; the same one keeps its choice.
       channelId: sameGuild ? existing!.channelId : null,
       channelName: sameGuild ? existing!.channelName : null,
+      // A nickname belongs to one server, so a different server starts with the account name.
+      botName: sameGuild ? existing!.botName : null,
       connectedBy: user.id,
       lastError: null,
     }
     if (existing) await tx.update(d).set(values).where(eq(d.tenantId, tenantId))
     else await tx.insert(d).values({ tenantId, ...values })
     await audit(tx, 'discord.connected', { actorUserId: user.id, tenantId, ip: clientIp(c), details: { guild: guild.name, guild_id: guild.id } })
-    return existing && !sameGuild ? existing.guildId : null
+    return { previous: existing && !sameGuild ? existing.guildId : null, keptName: values.botName }
   })
   if (previous) await discord.leaveIfUnused(previous, tenantId)
+  // Discord forgets the nickname when a bot is removed and added back; put the saved one back.
+  if (keptName) await discord.setNickname(guild.id, keptName).catch((err) => log.warn('Discord nickname restore failed', { tenant_id: tenantId, event: 'discord.nick_failed', error: String(err) }))
   return back(c, { discord: 'connected' })
 })

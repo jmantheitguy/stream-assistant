@@ -144,6 +144,7 @@ export interface DiscordStatus {
   guild_name: string | null
   channel_id: string | null
   channel_name: string | null
+  bot_name: string | null
   last_posted_at: string | null
   problem: string | null
 }

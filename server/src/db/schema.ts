@@ -358,6 +358,8 @@ export const discordConnections = pgTable('discord_connections', {
   guildName: varchar('guild_name', { length: 100 }).notNull(),
   channelId: varchar('channel_id', { length: 32 }),
   channelName: varchar('channel_name', { length: 100 }),
+  // The bot's nickname in this server, set from the dashboard. Null keeps its account name.
+  botName: varchar('bot_name', { length: 32 }),
   connectedBy: text('connected_by').references(() => user.id, { onDelete: 'set null' }),
   lastPostedAt: ts('last_posted_at'),
   // Why the last post failed, such as the bot losing access to the channel. Cleared on success.

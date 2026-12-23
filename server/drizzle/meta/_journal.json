@@ -71,6 +71,13 @@
       "when": 1797982687893,
       "tag": "0009_user_management",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797998601179,
+      "tag": "0010_discord_bot_name",
+      "breakpoints": true
     }
   ]
 }

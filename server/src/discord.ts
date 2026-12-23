@@ -14,7 +14,8 @@ export const TOKEN_URL = `${API}/oauth2/token`
 export const REVOKE_URL = `${API}/oauth2/token/revoke`
 
 // View Channel, Send Messages, and Embed Links: enough to post a clip link with its preview.
-export const BOT_PERMISSIONS = String((1 << 10) | (1 << 11) | (1 << 14))
+// Change Nickname lets the streamer name the bot in their server from the dashboard.
+export const BOT_PERMISSIONS = String((1 << 10) | (1 << 11) | (1 << 14) | (1 << 26))
 // Guild text and announcement channels.
 const POSTABLE_TYPES = [0, 5]
 
@@ -110,6 +111,18 @@ const plain = (text: string) => text.replace(/[\\*_~`|>[\]()]/g, (ch) => `\\${ch
 export async function post(channelId: string, content: string): Promise<void> {
   // No pings: names from chat can't turn into @everyone or role mentions.
   await bot('POST', `/channels/${channelId}/messages`, { content, allowed_mentions: { parse: [] } })
+}
+
+/** Sets the bot's nickname in one server; null goes back to its account name. */
+export async function setNickname(guildId: string, name: string | null): Promise<void> {
+  try {
+    await bot('PATCH', `/guilds/${guildId}/members/@me`, { nick: name })
+  } catch (err) {
+    if (err instanceof DiscordError && err.status === 403) {
+      throw new DiscordError('Your server doesn’t let the bot change its nickname. Give it the Change Nickname permission in Server Settings, then try again.', 403)
+    }
+    throw err
+  }
 }
 
 export const clipMessage = (by: string, url: string) => `🎬 New clip, made by **${plain(by)}** in chat\n${url}`

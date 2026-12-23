@@ -1,0 +1,1 @@
+ALTER TABLE "discord_connections" ADD COLUMN "bot_name" varchar(32);

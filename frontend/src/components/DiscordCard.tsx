@@ -26,10 +26,11 @@ export function DiscordCard() {
   const [status, setStatus] = useState<DiscordStatus | null>(null)
   const [channels, setChannels] = useState<{ id: string; name: string }[] | null>(null)
   const [choice, setChoice] = useState('')
+  const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
 
-  const load = useCallback(() => api<DiscordStatus>('GET', path('/discord')).then((s) => (setStatus(s), setChoice(s.channel_id ?? ''), s)), [path])
+  const load = useCallback(() => api<DiscordStatus>('GET', path('/discord')).then((s) => (setStatus(s), setChoice(s.channel_id ?? ''), setName(s.bot_name ?? ''), s)), [path])
   useEffect(() => {
     load().then((s) => {
       if (s.connected && canEdit) api<{ id: string; name: string }[]>('GET', path('/discord/channels')).then(setChannels, (err) => setMessage({ tone: 'error', text: err.message }))
@@ -180,6 +181,34 @@ export function DiscordCard() {
                 </div>
               )}
               {canEdit && <p className="text-xs text-muted">Channels the bot can’t see won’t accept posts. Use the test message to check, and give the bot View Channel and Send Messages there if it fails.</p>}
+              {canEdit && (
+                <div className="flex flex-wrap items-end gap-2 border-t border-line pt-4">
+                  <label className="min-w-0 flex-1 sm:max-w-xs">
+                    <span className="mb-1.5 block text-[13px] font-medium">Bot name in {status.guild_name}</span>
+                    <input
+                      value={name}
+                      maxLength={32}
+                      placeholder="Stream Assistant"
+                      onChange={(e) => setName(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-line-strong bg-bg px-3 text-[13px] text-text placeholder:text-faint hover:border-faint focus:border-accent focus:outline-none"
+                    />
+                  </label>
+                  <Button
+                    disabled={busy || name.trim() === (status.bot_name ?? '')}
+                    onClick={() =>
+                      act(async () => {
+                        const next = await api<DiscordStatus>('PUT', path('/discord/bot-name'), { name })
+                        setStatus(next)
+                        setName(next.bot_name ?? '')
+                        return next.bot_name ? `The bot is now called ${next.bot_name} in ${next.guild_name}.` : `The bot uses its own name, Stream Assistant, in ${next.guild_name} again.`
+                      })
+                    }
+                  >
+                    Save name
+                  </Button>
+                </div>
+              )}
+              {canEdit && <p className="text-xs text-muted">Only changes the name in this Discord server. Leave it empty to use Stream Assistant.</p>}
             </>
           )}
           {message && <Notice tone={message.tone}>{message.text}</Notice>}

@@ -11,12 +11,14 @@ const realFetch = globalThis.fetch
 let calls: { method: string; url: string; body: string; auth: string | null }[] = []
 let guild: { id: string; name: string } | undefined
 let postStatus = 200
+let nickStatus = 200
 
 // Discord's API: token exchange and revoke, channel list, messages, and leaving a server.
 beforeEach(() => {
   calls = []
   guild = { id: '900', name: 'Owner’s Hangout' }
   postStatus = 200
+  nickStatus = 200
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input)
     const method = init?.method ?? 'GET'
@@ -32,6 +34,7 @@ beforeEach(() => {
       ])
     }
     if (url.endsWith('/messages') && method === 'POST') return Response.json({ message: 'Missing Access' }, { status: postStatus })
+    if (url.endsWith('/members/@me') && method === 'PATCH') return Response.json({ message: 'Missing Permissions' }, { status: nickStatus })
     if (url.startsWith(`${discord.API}/users/@me/guilds/`) && method === 'DELETE') return new Response(null, { status: 204 })
     throw new Error(`unexpected fetch ${method} ${url}`)
   }) as typeof fetch
@@ -58,7 +61,7 @@ async function addBot(s: Client) {
 test('adding the bot stores the server Discord reports, not the one in the URL, and drops the user token', async () => {
   const s = await setupStreamer()
   const q = await start(s)
-  expect(Object.fromEntries(q)).toMatchObject({ client_id: 'discord-client', scope: 'bot', permissions: '19456', response_type: 'code', redirect_uri: 'http://localhost:8000/api/discord/callback' })
+  expect(Object.fromEntries(q)).toMatchObject({ client_id: 'discord-client', scope: 'bot', permissions: String(1024 + 2048 + 16384 + 67108864), response_type: 'code', redirect_uri: 'http://localhost:8000/api/discord/callback' })
 
   // The guild_id on the redirect is only a hint; the token exchange decides.
   const r = await callback(s, q.get('state')!, '&code=abc&guild_id=666')
@@ -158,6 +161,7 @@ test('the Discord permission gates every change, and without the bot configured 
     expect((await h.send(method, s.path(path))).status).toBe(404)
   }
   expect((await h.send('PUT', s.path('/discord/channel'), { channel_id: '12' })).status).toBe(404)
+  expect((await h.send('PUT', s.path('/discord/bot-name'), { name: 'Hijacked' })).status).toBe(404)
   const [m] = await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, 'helper@example.com'))
   expect((await s.send('PATCH', s.path(`/members/${m!.id}`), { permissions: ['discord'] })).status).toBe(204)
   expect((await h.send('PUT', s.path('/discord/channel'), { channel_id: '12' })).status).toBe(200)
@@ -172,6 +176,44 @@ test('the Discord permission gates every change, and without the bot configured 
   } finally {
     config.DISCORD_BOT_TOKEN = saved
   }
+})
+
+test('the bot can be named per server, and a server that refuses leaves the name unchanged', async () => {
+  const s = await setupStreamer()
+  await addBot(s)
+  await s.send('PUT', s.path('/discord/channel'), { channel_id: '12' })
+  const nicks = () => calls.filter((c) => c.method === 'PATCH').map((c) => [c.url.replace(discord.API, ''), JSON.parse(c.body).nick])
+
+  const r = await s.send('PUT', s.path('/discord/bot-name'), { name: '  Proto ' })
+  expect(r.status).toBe(200)
+  expect(((await r.json()) as { bot_name: string }).bot_name).toBe('Proto')
+  expect(nicks()).toEqual([['/guilds/900/members/@me', 'Proto']])
+  await s.send('POST', s.path('/discord/test'))
+  expect(JSON.parse(calls.filter((c) => c.url.endsWith('/messages')).at(-1)!.body).content).toBe('👋 Proto will post new clips in this channel.')
+
+  // Discord limits nicknames to 32 characters.
+  expect((await s.send('PUT', s.path('/discord/bot-name'), { name: 'x'.repeat(33) })).status).toBe(422)
+  nickStatus = 403
+  const refused = await s.send('PUT', s.path('/discord/bot-name'), { name: 'Other' })
+  expect(refused.status).toBe(502)
+  expect(((await refused.json()) as { detail: string }).detail).toContain('Change Nickname')
+  expect((await s.getJson(s.path('/discord'))).bot_name).toBe('Proto')
+  nickStatus = 200
+
+  // Removed and added back to the same server: Discord forgot the nickname, so it is set again.
+  await addBot(s)
+  expect(nicks().at(-1)).toEqual(['/guilds/900/members/@me', 'Proto'])
+  // A different server starts with the account name.
+  guild = { id: '901', name: 'Other server' }
+  const before = nicks().length
+  await addBot(s)
+  expect((await s.getJson(s.path('/discord'))).bot_name).toBeNull()
+  expect(nicks().length).toBe(before)
+
+  // Clearing the field goes back to the account name.
+  expect((await s.send('PUT', s.path('/discord/bot-name'), { name: '' })).status).toBe(200)
+  expect(nicks().at(-1)).toEqual(['/guilds/901/members/@me', null])
+  expect((await s.getJson(s.path('/discord'))).bot_name).toBeNull()
 })
 
 async function until(check: () => boolean, ms = 4000) {

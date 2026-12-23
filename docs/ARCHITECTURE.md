@@ -115,9 +115,9 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 | `PUT /tenants/{id}/chat`, `POST .../chat/pause`, `POST .../chat/resume` | `live_chat` | Turn replies on or off, change engagement settings and command rules, pause for some minutes. |
 | `POST .../twitch/{kind}/check`, `DELETE .../twitch/{kind}` | `twitch` | Validate now; disconnect and revoke. |
 | `GET /tenants/{id}/discord` | member | Whether Discord is set up on the server, the bot's server and clips channel, and the last post's result. |
-| `POST /tenants/{id}/discord/connect` | `discord` | Returns Discord's add-to-server URL (`bot` scope, View Channel, Send Messages, Embed Links, code grant). |
+| `POST /tenants/{id}/discord/connect` | `discord` | Returns Discord's add-to-server URL (`bot` scope, View Channel, Send Messages, Embed Links, Change Nickname, code grant). |
 | `GET /discord/callback` | signed in, same session | Exchanges the code; the response names the server, and the user token is revoked at once. |
-| `GET .../discord/channels`, `PUT .../discord/channel`, `POST .../discord/test`, `DELETE .../discord` | `discord` | List the server's text channels, choose one, send a test message, remove the bot. |
+| `GET .../discord/channels`, `PUT .../discord/channel`, `PUT .../discord/bot-name`, `POST .../discord/test`, `DELETE .../discord` | `discord` | List the server's text channels, choose one, set the bot's nickname in that server (empty resets it), send a test message, remove the bot. |
 
 ## Permissions
 
