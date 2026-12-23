@@ -16,6 +16,8 @@ const realFetch = globalThis.fetch
 let prompts: GenerateRequest[] = []
 let chat: Record<string, unknown>[] = []
 let patches: Record<string, unknown>[] = []
+let eleven: { path: string; key: string | null; form?: FormData; body?: any }[] = []
+let ttsFails = false
 
 // The real server setup: the companion socket next to the Hono app.
 let server: ReturnType<typeof Bun.serve>
@@ -28,6 +30,8 @@ beforeEach(() => {
   prompts = []
   chat = []
   patches = []
+  eleven = []
+  ttsFails = false
   forgetStreamInfo()
   PROVIDERS.set('openai', {
     ...realOpenAI,
@@ -44,6 +48,16 @@ beforeEach(() => {
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input)
     if (url.startsWith('http://localhost')) return realFetch(input as string, init)
+    if (url.startsWith('https://api.elevenlabs.io/')) {
+      const key = new Headers(init?.headers).get('xi-api-key')
+      const path = url.slice('https://api.elevenlabs.io'.length)
+      const form = init?.body instanceof FormData ? init.body : undefined
+      eleven.push({ path, key, form, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined })
+      if (key !== 'el-good-key-1234') return Response.json({ detail: { status: 'invalid_api_key', message: 'Invalid API key' } }, { status: 401 })
+      if (path === '/v2/voices?page_size=100') return Response.json({ voices: [{ voice_id: 'abc123', name: 'Ava', category: 'premade' }] })
+      if (path === '/v1/speech-to-text') return Response.json({ language_code: 'en', text: ' Proto, what game is this? ', words: [] })
+      if (path.startsWith('/v1/text-to-speech/')) return ttsFails ? new Response('busy', { status: 503 }) : new Response(new Uint8Array([1, 2, 3, 4]))
+    }
     const body = JSON.parse(String(init?.body ?? '{}'))
     if (url === 'https://api.twitch.tv/helix/chat/messages') {
       chat.push(body)
@@ -141,14 +155,14 @@ test('a pairing code works once, only for the owner, and the app then connects w
   const a = app_()
   await opened(a.ws)
   say(a.ws, 'hello', { device_id: device.device_id, secret: device.secret, version: '0.1.0' })
-  expect(await a.next('welcome')).toEqual({ channel: device.channel, settings: { wake_word: 'Assistant', speak_replies: true, post_to_chat: false, share_log: false } })
+  expect(await a.next('welcome')).toEqual({ channel: device.channel, settings: { wake_word: 'Assistant', speak_replies: true, post_to_chat: false, share_log: false, voice_id: 'EXAVITQu4vr4xnSDxMaL' } })
   say(a.ws, 'ping', {})
   await a.next('pong')
   expect((await s.getJson(s.path('/voice'))).devices.find((d: any) => d.id === device.device_id).connected).toBe(true)
 
   // Settings changes reach the app right away.
   expect((await s.send('PUT', s.path('/voice'), { wake_word: ' Proto ', speak_replies: true, post_to_chat: true })).status).toBe(200)
-  expect(await a.next('settings')).toEqual({ wake_word: 'Proto', speak_replies: true, post_to_chat: true, share_log: false })
+  expect(await a.next('settings')).toEqual({ wake_word: 'Proto', speak_replies: true, post_to_chat: true, share_log: false, voice_id: 'EXAVITQu4vr4xnSDxMaL' })
   expect((await s.send('PUT', s.path('/voice'), { wake_word: 'P<script>', speak_replies: true, post_to_chat: true })).status).toBe(422)
 
   // Removing the device closes its connection with the code that tells the app to pair again.
@@ -244,6 +258,65 @@ test('a question gets an AI answer to speak, a command changes the stream, and c
   expect(chat).toEqual([{ broadcaster_id: 'b1', sender_id: 'bot1', message: 'Title updated: Late night runs' }])
   const [audit] = await db.select().from(schema.auditLogs).where(eq(schema.auditLogs.action, 'stream.title_changed'))
   expect(audit!.details).toMatchObject({ title: 'Late night runs', by: 'ownerchan', via: 'voice' })
+  a.ws.close()
+})
+
+test('ElevenLabs writes down the app’s speech and reads answers aloud, with a key stored like the AI keys', async () => {
+  const s = await setupStreamer()
+  const device = await pair(s)
+  const a = app_()
+  await opened(a.ws)
+  say(a.ws, 'hello', { device_id: device.device_id, secret: device.secret })
+  await a.next('welcome')
+  const second = new Uint8Array(32_000).map((_, i) => i % 251)
+  const pcm = Buffer.from(second).toString('base64')
+
+  // Without a key the app is told where to add one, and nothing is sent anywhere.
+  say(a.ws, 'audio', { request_id: 'h1', pcm })
+  expect(await a.next('heard')).toEqual({ request_id: 'h1', text: '', error: expect.stringContaining('ElevenLabs key') })
+  expect(eleven).toEqual([])
+
+  // The key is checked with ElevenLabs before it is stored, and stored encrypted.
+  const wrong = await s.send('PUT', s.path('/voice/elevenlabs-key'), { api_key: 'el-wrong-key-0000' })
+  expect(wrong.status).toBe(400)
+  expect(((await wrong.json()) as { detail: string }).detail).toContain('didn’t accept')
+  expect((await s.getJson(s.path('/voice'))).elevenlabs).toEqual({ source: 'none', key_hint: null })
+  expect(await (await s.send('PUT', s.path('/voice/elevenlabs-key'), { api_key: ' el-good-key-1234 ' })).json()).toEqual({ source: 'tenant', key_hint: '1234' })
+  const [stored] = await db.select().from(schema.providerCredentials).where(eq(schema.providerCredentials.provider, 'elevenlabs'))
+  expect(stored!.encryptedSecret.includes(Buffer.from('el-good-key-1234'))).toBe(false)
+  expect(await s.getJson(s.path('/voice/voices'))).toEqual([{ voice_id: 'abc123', name: 'Ava', category: 'premade' }])
+  // Someone with only Live chat access can pick a voice but not change the key.
+  await makeUser('mod@example.com', null)
+  await s.send('POST', s.path('/delegates'), { email: 'mod@example.com', permissions: ['live_chat'] })
+  const mod = await signIn('mod@example.com')
+  expect((await mod.send('DELETE', s.path('/voice/elevenlabs-key'))).status).toBe(404)
+
+  // Speech is passed to Scribe as raw PCM and the words come back to the app.
+  say(a.ws, 'audio', { request_id: 'h2', pcm })
+  expect(await a.next('heard')).toEqual({ request_id: 'h2', text: 'Proto, what game is this?' })
+  const stt = eleven.find((e) => e.path === '/v1/speech-to-text')!
+  expect([stt.form!.get('model_id'), stt.form!.get('file_format'), stt.form!.get('language_code')]).toEqual(['scribe_v3', 'pcm_s16le_16', 'en'])
+  expect(new Uint8Array(await (stt.form!.get('file') as Blob).arrayBuffer())).toEqual(second)
+  // Clicks and runaway recordings are refused before anything is sent.
+  const sent = eleven.length
+  say(a.ws, 'audio', { request_id: 'h3', pcm: Buffer.alloc(100).toString('base64') })
+  expect((await a.next('heard')).error).toContain('too short')
+  expect(eleven).toHaveLength(sent)
+
+  // Answers come with audio in the chosen voice.
+  expect((await mod.send('PUT', s.path('/voice'), { wake_word: 'Proto', speak_replies: true, post_to_chat: false, voice_id: 'abc123' })).status).toBe(200)
+  expect((await a.next('settings')).voice_id).toBe('abc123')
+  await connectTwitch(s)
+  say(a.ws, 'transcript', { request_id: 'r1', text: 'what game is this?', via: 'wake_word' })
+  expect(await a.next('reply')).toEqual({ request_id: 'r1', text: 'We are playing Celeste.', kind: 'answer', speak: true, audio: 'AQIDBA==', sample_rate: 22050 })
+  const tts = eleven.at(-1)!
+  expect([tts.path, tts.body]).toEqual(['/v1/text-to-speech/abc123?output_format=pcm_22050', { text: 'We are playing Celeste.', model_id: 'eleven_flash_v2_5' }])
+  // If ElevenLabs can't speak it, the text still arrives and the app uses a Windows voice.
+  ttsFails = true
+  say(a.ws, 'transcript', { request_id: 'r2', text: 'what game is this?', via: 'wake_word' })
+  expect(await a.next('reply')).toEqual({ request_id: 'r2', text: 'We are playing Celeste.', kind: 'answer', speak: true })
+
+  expect(await (await s.send('DELETE', s.path('/voice/elevenlabs-key'))).json()).toEqual({ source: 'none', key_hint: null })
   a.ws.close()
 })
 

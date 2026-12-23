@@ -53,6 +53,10 @@ const schema = z.object({
   DISCORD_CLIENT_SECRET: optional,
   DISCORD_BOT_TOKEN: optional,
 
+  // ElevenLabs (https://elevenlabs.io): hears the streamer and reads answers aloud in the voice
+  // app. Used for channels a platform admin owns; other channels save their own key.
+  ELEVENLABS_API_KEY: optional,
+
   // Email through Resend (https://resend.com): password reset links, access notices, and
   // password-change alerts. Without a key, email is off and invite links are copied by hand.
   RESEND_API_KEY: optional,

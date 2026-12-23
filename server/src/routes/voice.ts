@@ -1,18 +1,30 @@
-// The Voice page: the companion app's settings, pairing codes, and paired devices.
+// The Voice page: the companion app's settings, its ElevenLabs key and voice, pairing codes, and
+// paired devices.
 
 import { and, desc, eq, lt } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { PAIRING_TTL_MS, closeDevice, connectedDevices, newPairingCode, normalizeCode, pushSettings, voiceSettings } from '../companion'
 import { db, schema } from '../db'
-import { type AppEnv, HttpError, allowedTo, anyMember, audit, clientIp, ownerOnly, parseBody } from '../http'
-import { hashToken, loginLimiter, newToken } from '../security'
+import { ELEVENLABS, ElevenLabsError, elevenLabsKey, listVoices } from '../elevenlabs'
+import { type AppEnv, HttpError, allowedTo, anyAllowed, anyMember, audit, clientIp, ownerOnly, parseBody } from '../http'
+import { encryptSecret, hashToken, loginLimiter, newToken } from '../security'
 
 const dev = schema.companionDevices
+const creds = schema.providerCredentials
+
+/** Whether the channel has an ElevenLabs key, without revealing it. */
+async function keyStatus(tenantId: string) {
+  const [row] = await db.select({ hint: creds.keyHint }).from(creds).where(and(eq(creds.tenantId, tenantId), eq(creds.provider, ELEVENLABS)))
+  if (row) return { source: 'tenant' as const, key_hint: row.hint }
+  return { source: (await elevenLabsKey(tenantId)).source, key_hint: null }
+}
+
+const elevenError = (err: unknown) => (err instanceof ElevenLabsError ? new HttpError(400, err.message) : err)
 const codes = schema.companionPairingCodes
 
 const SettingsBody = z.object({
-  // A word or short phrase Whisper can write down: letters, numbers, spaces, apostrophes, hyphens.
+  // A word or short phrase: letters, numbers, spaces, apostrophes, hyphens.
   wake_word: z
     .string()
     .trim()
@@ -22,7 +34,9 @@ const SettingsBody = z.object({
   speak_replies: z.boolean(),
   post_to_chat: z.boolean(),
   share_log: z.boolean().optional(),
+  voice_id: z.string().regex(/^[A-Za-z0-9]{1,64}$/).optional(),
 })
+const KeyBody = z.object({ api_key: z.string().trim().min(10).max(200) })
 const PairBody = z.object({ code: z.string().max(20), name: z.string().trim().min(1).max(64) })
 
 /** Routes under /api/tenants/:tenantId/voice. */
@@ -33,6 +47,7 @@ export const voiceRoutes = new Hono<AppEnv>()
     const online = connectedDevices(tenantId)
     return c.json({
       settings: await voiceSettings(tenantId),
+      elevenlabs: await keyStatus(tenantId),
       devices: devices.map((d) => ({ id: d.id, name: d.name, connected: online.has(d.id), last_seen_at: d.lastSeenAt, created_at: d.createdAt })),
     })
   })
@@ -42,13 +57,57 @@ export const voiceRoutes = new Hono<AppEnv>()
     const { tenantId, role } = c.get('access')
     // Only the owner decides whether the app's log, which holds everything the mic hears, leaves the PC.
     const shareLog = role === 'streamer' && body.share_log !== undefined ? body.share_log : (await voiceSettings(tenantId)).share_log
-    const values = { wakeWord: body.wake_word, speakReplies: body.speak_replies, postToChat: body.post_to_chat, shareLog, updatedAt: new Date() }
+    const values = {
+      wakeWord: body.wake_word,
+      speakReplies: body.speak_replies,
+      postToChat: body.post_to_chat,
+      shareLog,
+      ...(body.voice_id && { elevenVoiceId: body.voice_id }),
+      updatedAt: new Date(),
+    }
     await db.transaction(async (tx) => {
       await tx.insert(schema.voiceSettings).values({ tenantId, ...values }).onConflictDoUpdate({ target: schema.voiceSettings.tenantId, set: values })
       await audit(tx, 'voice.settings_changed', { actorUserId: c.get('auth').user.id, tenantId, ip: clientIp(c), details: body })
     })
     await pushSettings(tenantId)
     return c.json(await voiceSettings(tenantId))
+  })
+
+  // Like the AI provider keys: checked with ElevenLabs, then stored encrypted.
+  .put('/elevenlabs-key', allowedTo('api_keys'), async (c) => {
+    const { api_key: key } = await parseBody(c, KeyBody)
+    const { tenantId } = c.get('access')
+    try {
+      await listVoices(key)
+    } catch (err) {
+      throw elevenError(err)
+    }
+    await db.transaction(async (tx) => {
+      await tx.delete(creds).where(and(eq(creds.tenantId, tenantId), eq(creds.provider, ELEVENLABS)))
+      await tx.insert(creds).values({ tenantId, provider: ELEVENLABS, encryptedSecret: encryptSecret(key), keyHint: key.slice(-4) })
+      await audit(tx, 'credential.stored', { actorUserId: c.get('auth').user.id, tenantId, ip: clientIp(c), details: { provider: ELEVENLABS } })
+    })
+    return c.json(await keyStatus(tenantId))
+  })
+
+  .delete('/elevenlabs-key', allowedTo('api_keys'), async (c) => {
+    const { tenantId } = c.get('access')
+    await db.transaction(async (tx) => {
+      await tx.delete(creds).where(and(eq(creds.tenantId, tenantId), eq(creds.provider, ELEVENLABS)))
+      await audit(tx, 'credential.deleted', { actorUserId: c.get('auth').user.id, tenantId, ip: clientIp(c), details: { provider: ELEVENLABS } })
+    })
+    return c.json(await keyStatus(tenantId))
+  })
+
+  /** The voices the channel's ElevenLabs account can use, to pick the one that reads answers. */
+  .get('/voices', anyAllowed('live_chat', 'api_keys'), async (c) => {
+    const { key } = await elevenLabsKey(c.get('access').tenantId)
+    if (!key) return c.json([])
+    try {
+      return c.json(await listVoices(key))
+    } catch (err) {
+      throw elevenError(err)
+    }
   })
 
   // Pairing gives the app the streamer's voice commands, so only the owner can do it.

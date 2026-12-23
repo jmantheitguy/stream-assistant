@@ -92,6 +92,13 @@
       "when": 1798007820868,
       "tag": "0012_voice_share_log",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798010050049,
+      "tag": "0013_voice_elevenlabs",
+      "breakpoints": true
     }
   ]
 }

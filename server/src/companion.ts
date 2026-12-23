@@ -1,14 +1,17 @@
 // The Windows companion app: pairing, its live connection, and answering what the streamer says.
 //
-// The app listens to the streamer's microphone and turns speech into text on the PC with Whisper,
-// so no audio reaches the server. It sends only the words after the wake word (or everything
-// said while push-to-talk was held). The server turns that into a stream command (clip, title,
-// category) or an AI answer, and sends the text back for the app to read aloud.
+// The app listens to the streamer's microphone and cuts it into stretches of speech on the PC. It
+// sends each stretch here as audio; the server has ElevenLabs write it down and sends the text
+// back, and the app checks it for the wake word. The audio is passed on and never stored. The app
+// then sends only the words after the wake word (or everything said while push-to-talk was held).
+// The server turns that into a stream command (clip, title, category) or an AI answer, and sends
+// it back as text, with ElevenLabs audio of it when answers are read aloud.
 //
 // Protocol: the app opens /api/companion/ws and must send `hello {device_id, secret}` within five
-// seconds. After that, JSON messages `{type, payload}` go both ways: `transcript` from the app,
-// `reply` and `settings` from the server, and `ping`/`pong`. A device that is removed, or whose
-// secret is wrong, is closed with code 4401 so the app knows to pair again.
+// seconds. After that, JSON messages `{type, payload}` go both ways: `audio` (answered with
+// `heard`) and `transcript` from the app, `reply` and `settings` from the server, and
+// `ping`/`pong`. A device that is removed, or whose secret is wrong, is closed with code 4401 so
+// the app knows to pair again.
 
 import { randomInt, timingSafeEqual } from 'node:crypto'
 import type { Server, ServerWebSocket, WebSocketHandler } from 'bun'
@@ -16,6 +19,7 @@ import { and, eq, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { replyToChat } from './ai/conversation'
 import { db, schema } from './db'
+import { DEFAULT_VOICE_ID, ElevenLabsError, TTS_SAMPLE_RATE, elevenLabsKey, speak, transcribe } from './elevenlabs'
 import { log } from './log'
 import { RateLimiter, hashToken } from './security'
 import { sendChatMessage } from './twitch/api'
@@ -41,11 +45,13 @@ export interface VoiceSettings {
   speak_replies: boolean
   post_to_chat: boolean
   share_log: boolean
+  /** The ElevenLabs voice that reads answers aloud. */
+  voice_id: string
 }
 
 export async function voiceSettings(tenantId: string): Promise<VoiceSettings> {
   const [row] = await db.select().from(schema.voiceSettings).where(eq(schema.voiceSettings.tenantId, tenantId))
-  return { wake_word: row?.wakeWord ?? 'Assistant', speak_replies: row?.speakReplies ?? true, post_to_chat: row?.postToChat ?? false, share_log: row?.shareLog ?? false }
+  return { wake_word: row?.wakeWord ?? 'Assistant', speak_replies: row?.speakReplies ?? true, post_to_chat: row?.postToChat ?? false, share_log: row?.shareLog ?? false, voice_id: row?.elevenVoiceId ?? DEFAULT_VOICE_ID }
 }
 
 async function connection(tenantId: string, kind: 'broadcaster' | 'bot') {
@@ -134,11 +140,72 @@ function shareLog(ws: ServerWebSocket<Conn>, payload: unknown) {
 const live = new Map<string, ServerWebSocket<Conn>>()
 // Questions per device: plenty for a stream, but a leaked secret can't burn the budget quickly.
 const transcriptLimiter = new RateLimiter(30, 10 * 60 * 1000)
+// Stretches of speech per device: one every two seconds, so nonstop talking fits but a runaway app doesn't.
+const audioLimiter = new RateLimiter(300, 10 * 60 * 1000)
+/** 16 kHz 16-bit mono PCM: at least 0.1 s, at most 20 s (the app cuts at 15 s). */
+export const AUDIO_BYTES = { min: 3_200, max: 640_000 }
 
 const Hello = z.object({ device_id: z.uuid(), secret: z.string().min(1).max(200), version: z.string().max(40).optional() })
+const Audio = z.object({ request_id: z.string().min(1).max(64), pcm: z.base64().max(Math.ceil(AUDIO_BYTES.max / 3) * 4) })
 const Transcript = z.object({ request_id: z.string().min(1).max(64), text: z.string().trim().min(1).max(1000), via: z.enum(['wake_word', 'push_to_talk']).optional() })
 
 const send = (ws: ServerWebSocket<Conn>, type: string, payload: unknown = {}) => ws.send(JSON.stringify({ type, payload }))
+
+interface ReplyPayload {
+  request_id: string
+  text: string
+  kind: VoiceAnswer['kind']
+  speak: boolean
+}
+
+/** Sends an answer, with ElevenLabs audio of it when it is read aloud. Without audio the app uses a Windows voice. */
+async function sendReply(ws: ServerWebSocket<Conn>, reply: ReplyPayload) {
+  let audio: { audio: string; sample_rate: number } | null = null
+  if (reply.speak) {
+    const tenantId = ws.data.tenantId!
+    const { key } = await elevenLabsKey(tenantId)
+    if (key) {
+      try {
+        const pcm = await speak(key, (await voiceSettings(tenantId)).voice_id, reply.text)
+        audio = { audio: Buffer.from(pcm).toString('base64'), sample_rate: TTS_SAMPLE_RATE }
+      } catch (err) {
+        log.warn('Voice answer not spoken', { tenant_id: tenantId, event: 'voice.tts_failed', exc: err })
+      }
+    }
+  }
+  send(ws, 'reply', { ...reply, ...audio })
+}
+
+/** Writes down a stretch of the streamer's speech for the app, which then checks it for the wake word. */
+async function hear(ws: ServerWebSocket<Conn>, payload: unknown) {
+  const parsed = Audio.safeParse(payload)
+  if (!parsed.success) {
+    send(ws, 'error', { message: 'Invalid audio' })
+    return
+  }
+  const requestId = parsed.data.request_id
+  const tenantId = ws.data.tenantId!
+  const pcm = Buffer.from(parsed.data.pcm, 'base64')
+  if (pcm.length < AUDIO_BYTES.min || pcm.length > AUDIO_BYTES.max) {
+    send(ws, 'heard', { request_id: requestId, text: '', error: 'That was too short or too long to write down.' })
+    return
+  }
+  if (!(await audioLimiter.allow(`voice-audio:${ws.data.deviceId}`))) {
+    send(ws, 'heard', { request_id: requestId, text: '', error: 'Too much speech for now. Try again in a few minutes.' })
+    return
+  }
+  const { key } = await elevenLabsKey(tenantId)
+  if (!key) {
+    send(ws, 'heard', { request_id: requestId, text: '', error: 'Add an ElevenLabs key on the dashboard’s Voice page.' })
+    return
+  }
+  try {
+    send(ws, 'heard', { request_id: requestId, text: await transcribe(key, pcm) })
+  } catch (err) {
+    log.warn('Speech not written down', { tenant_id: tenantId, event: 'voice.stt_failed', exc: err })
+    send(ws, 'heard', { request_id: requestId, text: '', error: err instanceof ElevenLabsError ? err.message : 'Couldn’t write that down.' })
+  }
+}
 
 export function upgradeCompanion(req: Request, server: Server<Conn>): boolean {
   if (new URL(req.url).pathname !== COMPANION_PATH) return false
@@ -195,11 +262,11 @@ async function transcript(ws: ServerWebSocket<Conn>, payload: unknown) {
   const tenantId = ws.data.tenantId!
   // One question at a time, so a burst of mishears can't queue up answers.
   if (ws.data.busy) {
-    send(ws, 'reply', { request_id: requestId, text: 'Still working on the last one.', kind: 'error', speak: false })
+    await sendReply(ws, { request_id: requestId, text: 'Still working on the last one.', kind: 'error', speak: false })
     return
   }
   if (!(await transcriptLimiter.allow(`voice:${ws.data.deviceId}`))) {
-    send(ws, 'reply', { request_id: requestId, text: 'That’s a lot of questions. Give me a few minutes.', kind: 'error', speak: true })
+    await sendReply(ws, { request_id: requestId, text: 'That’s a lot of questions. Give me a few minutes.', kind: 'error', speak: true })
     return
   }
   ws.data.busy = true
@@ -207,10 +274,10 @@ async function transcript(ws: ServerWebSocket<Conn>, payload: unknown) {
     await db.update(schema.companionDevices).set({ lastSeenAt: new Date() }).where(eq(schema.companionDevices.id, ws.data.deviceId!))
     const answer = await answerStreamer(tenantId, text)
     const { speak_replies } = await voiceSettings(tenantId)
-    send(ws, 'reply', { request_id: requestId, text: answer.text, kind: answer.kind, speak: speak_replies })
+    await sendReply(ws, { request_id: requestId, text: answer.text, kind: answer.kind, speak: speak_replies })
   } catch (err) {
     log.error('Voice request failed', { tenant_id: tenantId, event: 'voice.failed', exc: err })
-    send(ws, 'reply', { request_id: requestId, text: 'Something went wrong. Try again.', kind: 'error', speak: true })
+    await sendReply(ws, { request_id: requestId, text: 'Something went wrong. Try again.', kind: 'error', speak: true })
   } finally {
     ws.data.busy = false
   }
@@ -235,6 +302,7 @@ export const companionSocket: WebSocketHandler<Conn> = {
       return
     }
     if (msg.type === 'ping') send(ws, 'pong')
+    else if (msg.type === 'audio') await hear(ws, msg.payload)
     else if (msg.type === 'transcript') await transcript(ws, msg.payload)
     else if (msg.type === 'log') shareLog(ws, msg.payload)
   },

@@ -82,7 +82,7 @@ export type KeySource = 'tenant' | 'platform' | 'none'
  * The server's own keys pay for the operator's channels only: ones a platform admin owns.
  * Any account can create a channel, so other channels must bring their own key.
  */
-async function ownedByPlatformAdmin(tenantId: string): Promise<boolean> {
+export async function ownedByPlatformAdmin(tenantId: string): Promise<boolean> {
   const [row] = await db
     .select({ id: schema.user.id })
     .from(schema.memberships)

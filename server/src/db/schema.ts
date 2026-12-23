@@ -424,6 +424,8 @@ export const voiceSettings = pgTable('voice_settings', {
   // Paired apps also send their log to the server log, for troubleshooting. Owner only: the log
   // holds everything the mic hears.
   shareLog: boolean('share_log').notNull().default(false),
+  // The ElevenLabs voice that reads answers aloud.
+  elevenVoiceId: varchar('eleven_voice_id', { length: 64 }),
   updatedAt: ts('updated_at').notNull().defaultNow(),
 })
 

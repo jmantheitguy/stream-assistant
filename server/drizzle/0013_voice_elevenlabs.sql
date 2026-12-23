@@ -1,0 +1,1 @@
+ALTER TABLE "voice_settings" ADD COLUMN "eleven_voice_id" varchar(64);

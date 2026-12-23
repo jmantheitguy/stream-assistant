@@ -1,7 +1,7 @@
-import { Download, Laptop, Mic } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { CheckCircle2, Download, KeyRound, Laptop, Mic } from 'lucide-react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { ConfirmButton } from '../components/Actions'
-import { Button, Card, Dot, EmptyState, Notice, PageHeader, SaveBar, SavedStatus, Switch, TextField } from '../components/ui'
+import { Button, Card, Dot, EmptyState, Notice, PageHeader, SaveBar, SavedStatus, SelectField, Switch, TextField } from '../components/ui'
 import { api, timeAgo } from '../lib/api'
 import { useAuth, useTenantPath } from '../lib/auth'
 
@@ -10,6 +10,18 @@ interface Settings {
   speak_replies: boolean
   post_to_chat: boolean
   share_log: boolean
+  voice_id: string
+}
+
+interface KeyStatus {
+  source: 'tenant' | 'platform' | 'none'
+  key_hint: string | null
+}
+
+interface ElevenVoice {
+  voice_id: string
+  name: string
+  category: string | null
 }
 
 interface Device {
@@ -45,16 +57,27 @@ export default function VoicePage() {
   const [message, setMessage] = useState<string | undefined>()
   const [error, setError] = useState<string | null>(null)
   const [code, setCode] = useState<{ code: string; minutes: number } | null>(null)
+  const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null)
+  const [voices, setVoices] = useState<ElevenVoice[]>([])
+  const [newKey, setNewKey] = useState('')
+  const [keyMsg, setKeyMsg] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+  const [keyBusy, setKeyBusy] = useState(false)
+  const hasKey = !!keyStatus && keyStatus.source !== 'none'
 
   const load = useCallback(
     () =>
-      api<{ settings: Settings; devices: Device[] }>('GET', path('/voice')).then((v) => {
+      api<{ settings: Settings; elevenlabs: KeyStatus; devices: Device[] }>('GET', path('/voice')).then((v) => {
         setSaved(v.settings)
         setForm((f) => f ?? v.settings)
+        setKeyStatus(v.elevenlabs)
         setDevices(v.devices)
       }),
     [path],
   )
+  const loadVoices = useCallback(() => api<ElevenVoice[]>('GET', path('/voice/voices')).then(setVoices, () => setVoices([])), [path])
+  useEffect(() => {
+    if (hasKey) loadVoices()
+  }, [hasKey, loadVoices])
   useEffect(() => {
     load()
     // Keep the online dots current while the page is open.
@@ -85,6 +108,33 @@ export default function VoicePage() {
     }
   }
 
+  async function keyAction(fn: () => Promise<string>) {
+    setKeyBusy(true)
+    setKeyMsg(null)
+    try {
+      setKeyMsg({ tone: 'success', text: await fn() })
+    } catch (err) {
+      setKeyMsg({ tone: 'error', text: (err as Error).message })
+    } finally {
+      setKeyBusy(false)
+    }
+  }
+  const saveKey = (e: FormEvent) => {
+    e.preventDefault()
+    keyAction(async () => {
+      setKeyStatus(await api<KeyStatus>('PUT', path('/voice/elevenlabs-key'), { api_key: newKey }))
+      setNewKey('')
+      return 'Key verified with ElevenLabs and saved.'
+    })
+  }
+  const removeKey = () =>
+    keyAction(async () => {
+      if (!confirm('Remove your saved ElevenLabs key? The voice app stops hearing you until you add one again.')) return 'Nothing changed.'
+      setKeyStatus(await api<KeyStatus>('DELETE', path('/voice/elevenlabs-key')))
+      setVoices([])
+      return 'Key removed.'
+    })
+
   async function pair() {
     setError(null)
     try {
@@ -99,19 +149,59 @@ export default function VoicePage() {
     <div>
       <PageHeader
         title="Voice"
-        description={`Talk to Stream Assistant with your mic. A small Windows app listens for “${saved.wake_word}”, writes down what you say on your own PC, and reads the answer back to you.`}
+        description={`Talk to Stream Assistant with your mic. A small Windows app listens for “${saved.wake_word}”, and ElevenLabs writes down what you say and reads the answer back to you.`}
         actions={canEdit && <SavedStatus dirty={dirty} saving={saving} />}
       />
       {error && <div className="mb-6"><Notice tone="error">{error}</Notice></div>}
 
       <div className="grid items-start gap-6 lg:grid-cols-5">
-        <Card title="Set up a PC" className="lg:col-span-3" description="Your voice never leaves your PC. Speech is turned into text there, so voice adds nothing to your AI bill beyond the answers.">
+        <Card
+          className="lg:col-span-5"
+          title={
+            <span className="flex items-center gap-2">
+              <KeyRound size={16} className="text-muted" /> ElevenLabs API key
+            </span>
+          }
+          description="ElevenLabs turns your speech into text and reads answers aloud, billed to your ElevenLabs plan. The key is stored encrypted on the server and never shown again."
+          actions={
+            hasKey ? (
+              <span className="flex items-center gap-2 whitespace-nowrap text-[13px] text-emerald-300">
+                <CheckCircle2 size={15} /> {keyStatus?.source === 'tenant' ? `Saved key ending ${keyStatus.key_hint}` : 'Using the server’s key'}
+              </span>
+            ) : (
+              <span className="flex items-center gap-2 whitespace-nowrap text-[13px] text-amber-300"><Dot tone="warn" /> No key yet</span>
+            )
+          }
+        >
+          {!can('api_keys') ? (
+            <p className="text-[13px] text-muted">You don’t have permission to add or change API keys.</p>
+          ) : (
+            <>
+              <form onSubmit={saveKey} className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="flex-1">
+                  <TextField label={hasKey ? 'Replace key' : 'Paste your key'} type="password" autoComplete="off" placeholder="sk_…" value={newKey} onChange={(e) => setNewKey(e.target.value)} minLength={10} />
+                </div>
+                <Button type="submit" disabled={keyBusy || newKey.trim().length < 10}>Verify and save</Button>
+                {keyStatus?.source === 'tenant' && <Button type="button" variant="danger" onClick={removeKey} disabled={keyBusy}>Remove</Button>}
+              </form>
+              {!hasKey && (
+                <p className="mt-2 text-xs text-muted">
+                  The key needs Speech to Text, Text to Speech, and Voices (read) access.{' '}
+                  <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noreferrer" className="font-medium text-violet-300 hover:text-violet-200">Create a key on ElevenLabs ↗</a>
+                </p>
+              )}
+              {keyMsg && <div className="mt-3"><Notice tone={keyMsg.tone}>{keyMsg.text}</Notice></div>}
+            </>
+          )}
+        </Card>
+
+        <Card title="Set up a PC" className="lg:col-span-3" description="The app hears your mic but only sends the moments you’re talking, and the server keeps none of it.">
           <ol className="space-y-4 text-[13px]">
             <li className="flex gap-3">
               <span className="grid size-6 shrink-0 place-items-center rounded-full bg-violet-500/20 text-xs font-semibold text-violet-200">1</span>
               <div className="min-w-0 flex-1">
                 <p className="font-medium">Download the app and run it</p>
-                <p className="mt-0.5 text-xs text-muted">One file for Windows 10 and 11. Nothing to install. The first start downloads its speech and voice models (about 220 MB).</p>
+                <p className="mt-0.5 text-xs text-muted">One file for Windows 10 and 11. Nothing to install or download.</p>
                 <a href={DOWNLOAD_URL} className="mt-2 inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong bg-panel-2 px-3.5 text-[13px] font-medium hover:border-faint">
                   <Download size={15} /> StreamAssistant.exe
                 </a>
@@ -193,8 +283,24 @@ export default function VoicePage() {
             hint="The name you call it by. Two syllables or more works best, like Proto or Assistant."
           />
         </div>
+        <div className="mt-4 max-w-xl">
+          <SelectField
+            label="Voice"
+            value={form.voice_id}
+            disabled={!canEdit || !voices.length}
+            onChange={(e) => set('voice_id', e.target.value)}
+            hint={hasKey ? 'Voices in your ElevenLabs account, including ones you made or added there.' : 'Add your ElevenLabs key above to pick a voice.'}
+          >
+            {!voices.some((v) => v.voice_id === form.voice_id) && <option value={form.voice_id}>{voices.length ? 'Voice not in your account' : 'Sarah (default)'}</option>}
+            {voices.map((v) => (
+              <option key={v.voice_id} value={v.voice_id}>
+                {v.name}
+              </option>
+            ))}
+          </SelectField>
+        </div>
         <div className="mt-4 max-w-xl divide-y divide-line border-t border-line">
-          <Toggle title="Read answers aloud" help="Uses the app’s own natural voice, which runs on your PC. Pick a voice in the app’s settings." checked={form.speak_replies} onChange={(v) => set('speak_replies', v)} disabled={!canEdit} />
+          <Toggle title="Read answers aloud" help="Played on your PC in the voice above. If ElevenLabs can’t make it, a Windows voice reads it instead." checked={form.speak_replies} onChange={(v) => set('speak_replies', v)} disabled={!canEdit} />
           <Toggle title="Also post answers in chat" help="Viewers see what you asked and what it said back." checked={form.post_to_chat} onChange={(v) => set('post_to_chat', v)} disabled={!canEdit} />
           <Toggle
             title="Send the app’s log for troubleshooting"
@@ -211,7 +317,7 @@ export default function VoicePage() {
         <Mic size={13} />
         {saved.share_log
           ? 'Log sharing is on: paired PCs send everything they hear to the server log. Turn it off when you’re done testing.'
-          : 'The app only sends text after it hears the wake word or you press the key. Pause it any time from its tray icon.'}
+          : 'Only questions after the wake word, or while you hold the key, get an answer. Pause the app any time from its tray icon.'}
       </p>
     </div>
   )
