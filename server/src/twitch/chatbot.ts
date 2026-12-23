@@ -103,8 +103,15 @@ export function parseStreamCommand(ctx: ChatContext, text: string): StreamComman
   return { kind: word === 'title' || word === 'clip' ? word : 'category', value: m[3]!.trim() }
 }
 
+/** Who asked for a stream change, for the activity log and the Discord post. */
+export interface Requester {
+  login: string
+  name: string
+  via: 'chat' | 'voice'
+}
+
 /** Makes a clip and waits until Twitch confirms it exists. */
-async function makeClip(ctx: ChatContext, e: ChatEvent): Promise<string> {
+async function makeClip(ctx: Pick<ChatContext, 'tenantId' | 'broadcasterId'>, by: Requester): Promise<string> {
   const now = chatbotDeps.now()
   if (now - (lastClipAt.get(ctx.tenantId) ?? 0) < CLIP_COOLDOWN_MS) return 'A clip was just made. Give it a few seconds before the next one.'
   const info = await streamInfo(ctx.tenantId)
@@ -128,10 +135,10 @@ async function makeClip(ctx: ChatContext, e: ChatEvent): Promise<string> {
         action: 'stream.clip_created',
         actorUserId: null,
         tenantId: ctx.tenantId,
-        details: { clip_id: id, url, by: e.chatter_user_login, via: 'chat' },
+        details: { clip_id: id, url, by: by.login, via: by.via },
       })
       // Posting to Discord can't hold up the chat confirmation or fail it.
-      void announceClip(ctx.tenantId, e.chatter_user_name || e.chatter_user_login, url)
+      void announceClip(ctx.tenantId, by.name || by.login, url)
       return `Clip made: ${url}`
     }
   }
@@ -169,9 +176,9 @@ async function allows(ctx: ChatContext, e: ChatEvent, rule: ChatRule): Promise<b
 const RECONNECT = 'I can’t change the stream yet. The streamer needs to reconnect their channel account on the Stream Assistant dashboard.'
 
 /** Runs a title, category, or clip command and returns what the bot should say. */
-async function runStreamCommand(ctx: ChatContext, e: ChatEvent, cmd: StreamCommand): Promise<string> {
+export async function runStreamCommand(ctx: Pick<ChatContext, 'tenantId' | 'broadcasterId'>, by: Requester, cmd: StreamCommand): Promise<string> {
   try {
-    if (cmd.kind === 'clip') return await makeClip(ctx, e)
+    if (cmd.kind === 'clip') return await makeClip(ctx, by)
     const token = await oauth.getAccessToken(ctx.tenantId, 'broadcaster')
     if (!cmd.value) {
       const info = await getStreamInfo(token, ctx.broadcasterId)
@@ -196,7 +203,7 @@ async function runStreamCommand(ctx: ChatContext, e: ChatEvent, cmd: StreamComma
       action: cmd.kind === 'title' ? 'stream.title_changed' : 'stream.category_changed',
       actorUserId: null,
       tenantId: ctx.tenantId,
-      details: { ...details, by: e.chatter_user_login, via: 'chat' },
+      details: { ...details, by: by.login, via: by.via },
     })
     return said
   } catch (err) {
@@ -208,7 +215,7 @@ async function runStreamCommand(ctx: ChatContext, e: ChatEvent, cmd: StreamComma
 }
 
 async function answerStreamCommand(ctx: ChatContext, e: ChatEvent, cmd: StreamCommand) {
-  const text = await runStreamCommand(ctx, e, cmd)
+  const text = await runStreamCommand(ctx, { login: e.chatter_user_login, name: e.chatter_user_name, via: 'chat' }, cmd)
   const [row] = await db
     .insert(schema.chatMessages)
     .values({ tenantId: ctx.tenantId, source: 'assistant', authorName: ctx.botLogin, content: text })

@@ -1,0 +1,37 @@
+using StreamAssistant.Companion.Core;
+
+namespace StreamAssistant.Companion.Tests;
+
+public class WakeWordTests
+{
+    [Theory]
+    [InlineData("Proto, what game is this?", "what game is this?")]
+    [InlineData("Hey Proto what's up", "what's up")]
+    [InlineData("Okay so, Pro-to: clip that.", "clip that.")]
+    [InlineData("Pro to. Change the title to Late Night.", "Change the title to Late Night.")] // split in two
+    [InlineData("proto", "")]
+    [InlineData("Proto.", "")]
+    public void FindsTheWakeWordAtTheStart(string heard, string expected) =>
+        Assert.Equal(expected, WakeWord.Match(heard, "Proto"));
+
+    [Theory]
+    [InlineData("I told Proto about it")] // mentioned, not addressed
+    [InlineData("Photo of the day")] // one letter off a short wake word
+    [InlineData("Hey you, Proto, listen")] // "you" is not a filler
+    [InlineData("")]
+    public void IgnoresSpeechThatIsNotAddressedToIt(string heard) =>
+        Assert.Null(WakeWord.Match(heard, "Proto"));
+
+    [Fact]
+    public void HandlesMultiWordWakeWords()
+    {
+        Assert.Equal("how's chat?", WakeWord.Match("Stream Assistant, how's chat?", "Stream Assistant"));
+        Assert.Equal("how's chat?", WakeWord.Match("StreamAssistant how's chat?", "Stream Assistant"));
+        Assert.Equal("hi", WakeWord.Match("Stream Asistant hi", "Stream Assistant")); // long ones allow a typo
+        Assert.Equal("hi", WakeWord.Match("Synthia, hi", "Synthea"));
+    }
+
+    [Fact]
+    public void ShortWakeWordsMustMatchExactly() =>
+        Assert.Null(WakeWord.Match("Ali, hello", "Al"));
+}

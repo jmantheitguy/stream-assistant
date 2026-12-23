@@ -59,3 +59,26 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: docker build -t stream-assistant .
+
+  companion:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: companion
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: companion/global.json
+      - run: dotnet test --project tests/StreamAssistant.Companion.Tests
+      - run: dotnet publish src/StreamAssistant.Companion -c Release -o out
+      - name: Self-test (Windows voice -> Whisper -> wake word)
+        shell: pwsh
+        run: |
+          $p = Start-Process out/StreamAssistant.exe -ArgumentList '--selftest', "$PWD/selftest.txt", 'tiny.en' -Wait -PassThru
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: StreamAssistant
+          path: companion/out/StreamAssistant.exe

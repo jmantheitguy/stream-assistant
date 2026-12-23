@@ -411,3 +411,38 @@ export const auditLogs = pgTable(
   },
   (t) => [index('audit_logs_tenant_created_idx').on(t.tenantId, t.createdAt)],
 )
+
+/** How the streamer talks to the bot through the Windows companion app. */
+export const voiceSettings = pgTable('voice_settings', {
+  tenantId: tenantFk().primaryKey(),
+  // Said at the start of a question, such as "Proto, what game is this?". Push-to-talk needs none.
+  wakeWord: varchar('wake_word', { length: 32 }).notNull().default('Assistant'),
+  // Read answers aloud on the streamer's PC.
+  speakReplies: boolean('speak_replies').notNull().default(true),
+  // Also post answers in Twitch chat as the bot.
+  postToChat: boolean('post_to_chat').notNull().default(false),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+})
+
+/** A paired Windows companion. The app keeps the secret; only its hash is stored here. */
+export const companionDevices = pgTable(
+  'companion_devices',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantFk(),
+    name: varchar('name', { length: 64 }).notNull(),
+    secretHash: bytea('secret_hash').notNull(),
+    createdBy: text('created_by').references(() => user.id, { onDelete: 'set null' }),
+    lastSeenAt: ts('last_seen_at'),
+    createdAt: created(),
+  },
+  (t) => [index('companion_devices_tenant_idx').on(t.tenantId)],
+)
+
+/** A short code shown on the dashboard and typed into the app once. Single use, five minutes. */
+export const companionPairingCodes = pgTable('companion_pairing_codes', {
+  codeHash: bytea('code_hash').primaryKey(),
+  tenantId: tenantFk(),
+  createdBy: text('created_by').references(() => user.id, { onDelete: 'set null' }),
+  expiresAt: ts('expires_at').notNull(),
+})

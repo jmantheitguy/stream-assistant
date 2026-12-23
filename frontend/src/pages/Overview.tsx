@@ -92,7 +92,7 @@ export default function Overview() {
             <Row label="AI assistant">{hasKey === false ? <Status tone="warn">Needs an API key</Status> : <Status tone="good">Ready</Status>}</Row>
             <TwitchRow label="Twitch broadcaster" c={twitch?.broadcaster} />
             <TwitchRow label="Twitch chatbot" c={twitch?.bot} />
-            <Row label="Voice and OBS"><span className="text-faint">Coming soon</span></Row>
+            <Row label="OBS control"><span className="text-faint">Coming soon</span></Row>
           </dl>
         </Card>
         <Card title="Recent AI requests" className="lg:col-span-3" actions={recent.length > 0 && <CardLink to="/usage">View all</CardLink>}>

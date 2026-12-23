@@ -17,6 +17,7 @@ import TeamPage from './pages/Team'
 import TwitchPage from './pages/Twitch'
 import Usage from './pages/Usage'
 import UsersPage from './pages/Users'
+import VoicePage from './pages/Voice'
 
 /** Pages someone has no permission for send them to the overview instead. */
 function Allow({ when, children }: { when: Permission[] | 'owner'; children: ReactNode }) {
@@ -44,6 +45,7 @@ export default function App() {
         <Route path="playground" element={<Allow when={['playground']}><Playground /></Allow>} />
         <Route path="usage" element={<Usage />} />
         <Route path="twitch" element={<TwitchPage />} />
+        <Route path="voice" element={<VoicePage />} />
         <Route path="ai" element={<Allow when={['ai_budget', 'api_keys']}><AISettingsPage /></Allow>} />
         <Route path="team" element={<Allow when="owner"><TeamPage /></Allow>} />
         <Route path="activity" element={<Allow when={['activity']}><Activity /></Allow>} />

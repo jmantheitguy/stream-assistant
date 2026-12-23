@@ -1,4 +1,4 @@
-import { Activity, BarChart3, Bot, ChevronsUpDown, Cpu, KeyRound, LayoutDashboard, LogOut, MessagesSquare, Sparkles, Tv, UserCog, Users } from 'lucide-react'
+import { Activity, BarChart3, Bot, ChevronsUpDown, Cpu, KeyRound, LayoutDashboard, LogOut, MessagesSquare, Mic, Sparkles, Tv, UserCog, Users } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router'
 import { roleLabel, type Permission } from '../lib/api'
 import { useAuth } from '../lib/auth'
@@ -13,6 +13,7 @@ const nav: { to: string; label: string; icon: typeof Bot; needs?: Permission[] |
   { to: '/playground', label: 'Chat playground', icon: MessagesSquare, needs: ['playground'] },
   { to: '/usage', label: 'Usage & costs', icon: BarChart3 },
   { to: '/twitch', label: 'Twitch', icon: Tv },
+  { to: '/voice', label: 'Voice', icon: Mic },
   { to: '/ai', label: 'AI & budget', icon: Cpu, needs: ['ai_budget', 'api_keys'] },
   { to: '/team', label: 'Team access', icon: Users, needs: 'owner' },
   { to: '/activity', label: 'Activity log', icon: Activity, needs: ['activity'] },
@@ -117,7 +118,7 @@ export default function Layout() {
           <p className="flex items-center gap-1.5 text-xs font-medium text-text/90">
             <Sparkles size={13} className="text-violet-300" /> Coming soon
           </p>
-          <p className="mt-0.5 text-xs text-muted">Voice commands and OBS control are coming.</p>
+          <p className="mt-0.5 text-xs text-muted">OBS scene control is coming.</p>
         </div>
         <div className="flex items-center gap-1 border-t border-line px-2 py-2">
           <NavLink

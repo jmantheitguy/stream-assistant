@@ -6,3 +6,6 @@ server/static/
 frontend/dist/
 .amp/
 .DS_Store
+companion/**/bin/
+companion/**/obj/
+companion/out/

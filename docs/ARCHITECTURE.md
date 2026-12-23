@@ -1,20 +1,20 @@
 # Architecture
 
-Stream Assistant is one Bun + Hono service that also serves the compiled React dashboard, backed by one PostgreSQL database, deployed on Railway. A Windows desktop companion (Phase 4) connects outbound to it over WSS. This document records the plan, the decisions behind it, and the contracts other components build on.
+Stream Assistant is one Bun + Hono service that also serves the compiled React dashboard, backed by one PostgreSQL database, deployed on Railway. A small Windows companion app connects outbound to it over WSS for voice. This document records the plan, the decisions behind it, and the contracts other components build on.
 
 ## System overview
 
 ```
  Browser (dashboard) ──HTTPS──┐
                               │
- Desktop companion ──WSS──────┤   Bun app (Railway)      ──private network──  PostgreSQL
- (Phase 4, outbound only)     │     ├─ REST API + static dashboard
+ Windows companion ──WSS──────┤   Bun app (Railway)      ──private network──  PostgreSQL
+ (voice, outbound only)       │     ├─ REST API + static dashboard
                               │     ├─ AI core (providers, budget, prompts)
  Twitch EventSub ──WSS────────┘     └─ Twitch OAuth, EventSub chat bot
  AI providers  ◄──HTTPS── outbound calls only
 ```
 
-The Twitch chatbot runs entirely in the cloud service, so it keeps working when the companion is offline. The companion handles only what must be local: microphone, speech recognition, text-to-speech, OBS, Streamer.bot, and Mix It Up.
+The Twitch chatbot runs entirely in the cloud service, so it keeps working when the companion is offline. The companion handles only what must be local: the microphone, speech recognition (Whisper), and text-to-speech (Windows voices). OBS, Streamer.bot, and Mix It Up would join it later.
 
 ## Decisions
 
@@ -31,7 +31,8 @@ The Twitch chatbot runs entirely in the cloud service, so it keeps working when 
 | Model prices | `model_prices` table with `effective_from`, seeded by migration | No price or model ID is hardcoded in application logic; a price change is a new row. Money is computed as integer micro-dollars, so sums are exact. |
 | Budget | Reserve worst case before a call, settle to actual after, under a row lock | Concurrent requests, including on several instances, cannot overspend. |
 | Prompt layout | Stable developer prompt first, chat as JSON in a user message | Lets providers cache the prefix, and keeps viewer text out of the instruction channel. |
-| Desktop framework | Tauri 2 (Rust core, system WebView), evaluated in Phase 4 | Far smaller memory and disk footprint than Electron; whisper.cpp and OBS WebSocket bind naturally from Rust. |
+| Desktop app | .NET 10 WinForms tray app, published as one self-contained `StreamAssistant.exe` | Nothing to install: .NET, whisper.cpp (through Whisper.net), and the tray UI are inside the file. WinForms gives a tray icon, a settings window, and a global hotkey with little code, and Windows' built-in voices (System.Speech) speak answers with no download or cost. |
+| Speech recognition | Whisper on the streamer's PC (`base.en` by default, `tiny.en` and `small.en` selectable), model downloaded on first run | Keeps voice free: no per-minute transcription bill, and no audio leaves the PC. |
 | Twitch chat transport | EventSub over WebSocket from the app, one connection per channel with replies on, using the bot's token | No public webhook endpoint or secret rotation needed for one instance; conduits later for scale. Replies go out through Helix as the bot, threaded under the message they answer. |
 | Stream context | Title, category, and uptime from Helix, cached for a minute, sent as JSON in the user message | The developer prompt stays identical between requests for caching, and the streamer-set title stays data. |
 | Stream changes from chat | `@bot title …`, `@bot category …`, and `@bot clip`, parsed without the AI, allowed per command by a rule (see Permissions) | Predictable commands run deterministically and cost nothing; a reply reports success only after Twitch's API confirms; for a clip, after `GET /clips` finds it, since Twitch makes clips in the background. Natural-language actions wait for tool calling in Phase 6. |
@@ -46,7 +47,7 @@ server/             Bun + Hono app, Better Auth, Drizzle schema, tests
   src/twitch/       Twitch OAuth and token lifecycle
   drizzle/          SQL migrations (run automatically on deploy)
 frontend/           React + TypeScript + Vite + Tailwind dashboard, builds into server/static
-companion/          Windows desktop companion (Phase 4)
+companion/          Windows voice app (.NET 10): Core library (wake word, speech detection, connection), tray app, tests
 docs/               architecture, status, operations
 Dockerfile          single image: dashboard build + server
 railway.toml        build, health check, restart policy
@@ -75,9 +76,12 @@ Every streamer-owned table has `tenant_id`, and every query filters on it. Acces
 | `chat_settings` | Live chat on/off, pause, answering mentions, chance of unprompted replies, channel and per-viewer cooldowns, ignored users, and `access`: who may use each chat command (see Permissions). |
 | `twitch_connections` | Broadcaster and bot accounts, encrypted tokens, scopes, validity. |
 | `oauth_states` | Pending Twitch authorizations: single use, ten-minute expiry, bound to the login session. |
+| `voice_settings` | Per tenant: wake word, whether answers are read aloud, whether they also go to chat. |
+| `companion_devices` | Paired PCs: name, a hash of the device secret, last seen. Removing one closes its connection at once. |
+| `companion_pairing_codes` | One pending code per tenant, stored hashed, five-minute expiry, single use. |
 | `audit_logs` | Configuration and security events with actor and IP. |
 
-Planned for later phases: `devices` (companion credentials), `actions` and `action_executions` (idempotency keys, expiry, acknowledgments), `memories` and `summaries`, `eventsub_events` (deduplication by message ID).
+Planned for later phases: `actions` and `action_executions` (idempotency keys, expiry, acknowledgments), `memories` and `summaries`, `eventsub_events` (deduplication by message ID).
 
 ## API contracts
 
@@ -136,27 +140,24 @@ Defined in `server/src/permissions.ts`. Owners can do everything; platform admin
 
 Chat commands (`replies`, `title`, `category`, `clip`) each have a rule: a Twitch audience (`broadcaster`, `moderator`, `vip`, `subscriber`, `everyone`, each including the narrower ones, judged by the message's badges) plus custom roles. A command can follow a group's rule instead of its own; the default `stream` group (moderators) holds title, category, and clip, and replies are open to everyone. A custom role in a rule covers its Twitch usernames and the linked Twitch accounts of members who hold it. The broadcaster can always use every command.
 
-## Desktop companion protocol (Phase 4)
+## Voice companion protocol
 
-Pairing: the streamer clicks "Pair a device" and gets an eight-character code valid for five minutes. The companion posts the code to `POST /api/devices/pair` and receives a device ID and a random 256-bit device secret, stored in Windows Credential Manager. The server stores only a hash. Devices are listed and revocable in the dashboard.
+Pairing: the channel owner clicks "Pair a PC" on the Voice page and gets an eight-character code (shown as `XXXX-XXXX`) valid for five minutes, one at a time. The app posts it with the PC's name to `POST /api/companion/pair` (rate limited per IP) and receives a device ID, a random device secret, and the channel name. The server stores only the secret's hash; the app stores the secret encrypted with Windows DPAPI in `%APPDATA%\StreamAssistant\settings.json`. Owners remove PCs from the Voice page.
 
-Connection: the companion opens `wss://<app>/api/companion/ws` and sends `hello {device_id, secret, version}` as the first frame within five seconds. The server closes the socket on any failure. After that, both sides exchange JSON envelopes:
-
-```json
-{ "type": "...", "id": "uuid", "ts": "2027-01-01T20:00:00Z", "payload": { } }
-```
+Connection: the app opens `wss://<app>/api/companion/ws` and must send `hello {device_id, secret, version}` within five seconds. Messages are JSON `{ "type": "...", "payload": { } }`.
 
 | Direction | Type | Meaning |
 | --- | --- | --- |
-| companion → server | `status` | OBS, Streamer.bot, Mix It Up, microphone health, every 30 s and on change. |
-| companion → server | `transcript` | Final text of a wake-word or push-to-talk utterance, with confidence. No audio. |
-| server → companion | `action.request` | `{action_id, name, args, expires_at, requires_confirmation}`. |
-| companion → server | `action.ack` | Received; the server stops resending. |
-| companion → server | `action.result` | `{action_id, ok, detail}` from the integration; the only basis for "done" in chat. |
-| server → companion | `speak` | Text for local TTS, when spoken replies are on. |
-| both | `ping` / `pong` | Every 20 s; three misses close the socket. |
+| app → server | `hello` | First message. A wrong or removed device is closed with code 4401, and the app stops and asks to pair again. |
+| server → app | `welcome` | `{channel, settings}` after a good hello. A second connection for the same device replaces the first (close 4000). |
+| server → app | `settings` | `{wake_word, speak_replies, post_to_chat}`, pushed whenever the Voice page saves. |
+| app → server | `transcript` | `{request_id, text, via}` where `via` is `wake_word` or `push_to_talk`. Text only; audio never leaves the PC. |
+| server → app | `reply` | `{request_id, text, kind, speak}`. `kind` is `answer`, `command`, or `error`; `speak` says whether to read it aloud. |
+| both | `ping` / `pong` | The app pings every 20 s. |
 
-Rules: the companion drops any `action.request` past `expires_at` or with an already-seen `action_id`, so a reconnect never replays stale commands. The server only sends actions that passed deterministic authorization and argument validation. The companion maps action names to a fixed allowlist of integration calls; there is no shell, file, or arbitrary network access. Reconnects use exponential backoff from 1 s to 60 s with jitter.
+Handling: the server takes one transcript at a time per device and at most 30 per ten minutes. "Clip that", "change the title to …", "set the category to …", and "what's the title/category" run the same stream commands as `@bot` in chat, as the broadcaster, with no AI call. Anything else goes to the AI as a high-priority question from the streamer, using the channel's personality and budget, and is posted to chat too when that setting is on. Reconnects back off from 1 s to 60 s.
+
+In the app: speech detection on 16 kHz audio splits utterances; Whisper transcribes each one locally with the wake word as a hint; the wake word must open the utterance (fuzzy only for words of six letters or more), and a follow-up within eight seconds needs no wake word. A global hotkey (Ctrl+F9 by default) starts and ends a push-to-talk question while a game has focus. The mic is ignored while an answer is being read aloud. `StreamAssistant.exe --selftest report.txt [model]` speaks a test question with a Windows voice and runs it through the same steps; CI runs it on Windows for every push, and tagging `companion-vX.Y.Z` publishes the exe as a GitHub release that the Voice page links to.
 
 ## Security boundaries
 
@@ -166,10 +167,10 @@ Rules: the companion drops any `action.request` past `expires_at` or with an alr
 | Streamer | Configure their tenant, connect accounts, approve sensitive actions. | Touch another tenant. |
 | Moderator | Read configuration and usage; later, approved moderation actions. | Change AI, budget, keys, or connections. |
 | Viewer | Send chat that the assistant may answer. | Instruct the model, change memory or settings, or trigger privileged actions. |
-| Desktop companion | Send status and transcripts; execute allowlisted actions it receives. | Call the dashboard API or reach other tenants. |
+| Windows companion | Send the streamer's transcribed questions for its own channel and receive answers. | Call the dashboard API, reach other tenants, or pair itself (pairing needs a code from the channel owner). |
 | Internal service | Run scheduled jobs such as Twitch token validation. | Accept external input. |
 
-Untrusted inputs are chat, transcriptions, external API responses, and AI-generated tool arguments. The model never decides authorization: every privileged tool call goes through code that checks the actor's role, the action's allowlist entry, and its argument schema, and sensitive actions (ending a stream, bans, deleting data, security settings, disabling integrations) also need explicit confirmation. Voice is not treated as identity; privileged voice actions need the trusted local push-to-talk context and confirmation for sensitive ones.
+Untrusted inputs are chat, transcriptions, external API responses, and AI-generated tool arguments. The model never decides authorization: every privileged tool call goes through code that checks the actor's role, the action's allowlist entry, and its argument schema, and sensitive actions (ending a stream, bans, deleting data, security settings, disabling integrations) also need explicit confirmation. Voice is not treated as identity: a paired PC is trusted as the streamer because only the owner can pair it, and today it can only clip and change the title and category, the same commands moderators have in chat.
 
 ## Risks
 
@@ -180,7 +181,7 @@ Untrusted inputs are chat, transcriptions, external API responses, and AI-genera
 | Single-instance assumptions (chat cooldowns and EventSub sockets live in memory) | Rate limits are in Postgres. Two instances would each open sockets, but the unique message ID means only one replies; move to conduits and shared pacing before scaling out. |
 | `ENCRYPTION_KEY` loss | Back it up outside Railway; rotation needs a re-encryption migration. |
 | Untested provider adapters | Anthropic, Gemini, Groq, xAI, OpenRouter, and Ollama follow their docs but have not run against live APIs; they stay disabled until tested. |
-| whisper.cpp GPU contention with games and OBS | Default to a small CPU model with VAD gating; measure CPU and latency in Phase 5. |
+| Whisper CPU use alongside games and OBS | Whisper runs only on detected speech, `base.en` by default, with `tiny.en` for slower PCs. Not yet measured on a gaming PC. |
 
 ## Implementation checklist
 
@@ -188,11 +189,10 @@ Untrusted inputs are chat, transcriptions, external API responses, and AI-genera
 - [x] Phase 2: OpenAI provider, provider abstraction, personality, conversation, token and cost tracking, budget enforcement, AI test page
 - [x] Twitch account connections (broadcaster and bot), pulled forward from Phase 3
 - [x] Backend rewritten in Bun + Hono with Better Auth, keeping the same API
-- [ ] Deploy to Railway (needs approval for the recurring cost)
+- [x] Deploy to Railway
 - [x] Phase 3: EventSub chat, chat replies, cooldowns and engagement policy, stream context, title and category changes and clips from chat
 - [x] Password reset and access emails (Resend), ownership transfer, Sign in with Twitch, Postgres rate limits, daily cleanup
-- [ ] Phase 4: Tauri companion, pairing, WSS protocol, tray, health reporting
-- [ ] Phase 5: whisper.cpp, wake word, push-to-talk, voice commands, local TTS
+- [x] Phase 4 and 5: Windows companion (one exe), pairing, WSS protocol, tray, Whisper, wake word, push-to-talk, voice commands, local TTS. Not yet tried on a real streaming PC.
 - [ ] Phase 6: tool calling, Twitch actions, OBS, Streamer.bot, Mix It Up, authorization and confirmation
 - [ ] Phase 7: summaries, memory, analytics, security testing, installation docs
 - [ ] Phase 8: multi-streamer onboarding, tenant isolation review, commercialization

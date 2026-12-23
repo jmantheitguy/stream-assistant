@@ -78,6 +78,13 @@
       "when": 1797998601179,
       "tag": "0010_discord_bot_name",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797999181870,
+      "tag": "0011_voice_companion",
+      "breakpoints": true
     }
   ]
 }

@@ -20,6 +20,7 @@ export async function cleanup(now = new Date()): Promise<Record<string, number>>
   await run('oauth_states', db.delete(schema.oauthStates).where(lt(schema.oauthStates.expiresAt, now)).returning({ k: schema.oauthStates.kind }))
   // Used or expired sign-up links are kept a month so the Team page can explain what happened.
   await run('invites', db.delete(i).where(or(and(isNotNull(i.acceptedAt), lt(i.acceptedAt, monthAgo)), lt(i.expiresAt, monthAgo))).returning({ id: i.id }))
+  await run('pairing_codes', db.delete(schema.companionPairingCodes).where(lt(schema.companionPairingCodes.expiresAt, now)).returning({ t: schema.companionPairingCodes.tenantId }))
   await run('rate_limits', db.delete(schema.rateLimits).where(lt(schema.rateLimits.windowStart, dayAgo)).returning({ k: schema.rateLimits.key }))
   return counts
 }

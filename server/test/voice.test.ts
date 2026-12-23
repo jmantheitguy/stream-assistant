@@ -1,0 +1,222 @@
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test'
+import { eq } from 'drizzle-orm'
+import { type GenerateRequest, type GenerateResult, usage } from '../src/ai/base'
+import { PROVIDERS } from '../src/ai/registry'
+import { CLOSE_UNPAIRED, companionSocket, companionTiming, parseVoiceCommand, upgradeCompanion } from '../src/companion'
+import { db, schema } from '../src/db'
+import { app } from '../src/index'
+import * as oauth from '../src/twitch/oauth'
+import { forgetStreamInfo } from '../src/twitch/stream'
+import { type Client, makeUser, setupStreamer, signIn } from './helpers'
+
+const realOpenAI = PROVIDERS.get('openai')!
+const realFetch = globalThis.fetch
+let prompts: GenerateRequest[] = []
+let chat: Record<string, unknown>[] = []
+let patches: Record<string, unknown>[] = []
+
+// The real server setup: the companion socket next to the Hono app.
+let server: ReturnType<typeof Bun.serve>
+beforeAll(() => {
+  server = Bun.serve({ port: 0, fetch: (req, srv) => (upgradeCompanion(req, srv as never) ? undefined : app.fetch(req)), websocket: companionSocket as never })
+})
+afterAll(() => server.stop(true))
+
+beforeEach(() => {
+  prompts = []
+  chat = []
+  patches = []
+  forgetStreamInfo()
+  PROVIDERS.set('openai', {
+    ...realOpenAI,
+    adapter: {
+      name: 'openai',
+      async generate(request): Promise<GenerateResult> {
+        prompts.push(request)
+        return { text: 'We are playing Celeste.', usage: usage({ inputTokens: 100, outputTokens: 10 }), model: 'gpt-6-luna', responseId: 'r' }
+      },
+      async checkCredentials() {},
+    },
+  })
+  // Twitch Helix: channel info, title changes, and chat messages.
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input)
+    if (url.startsWith('http://localhost')) return realFetch(input as string, init)
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    if (url === 'https://api.twitch.tv/helix/chat/messages') {
+      chat.push(body)
+      return Response.json({ data: [{ message_id: 'sent', is_sent: true, drop_reason: null }] })
+    }
+    if (url === 'https://api.twitch.tv/helix/channels?broadcaster_id=b1') {
+      if (init?.method === 'PATCH') {
+        patches.push(body)
+        return new Response(null, { status: 204 })
+      }
+      return Response.json({ data: [{ broadcaster_id: 'b1', title: 'Old title', game_id: '1', game_name: 'Celeste' }] })
+    }
+    if (url === 'https://api.twitch.tv/helix/streams?user_id=b1&type=live') return Response.json({ data: [] })
+    throw new Error(`unexpected fetch ${url}`)
+  }) as typeof fetch
+})
+
+afterEach(() => {
+  PROVIDERS.set('openai', realOpenAI)
+  globalThis.fetch = realFetch
+  companionTiming.helloMs = 5_000
+})
+
+async function connectTwitch(s: Client) {
+  for (const [kind, id, login] of [['broadcaster', 'b1', 'ownerchan'], ['bot', 'bot1', 'mybot']] as const) {
+    await db.insert(schema.twitchConnections).values({
+      tenantId: s.tenantId,
+      kind,
+      twitchUserId: id,
+      login,
+      scopes: oauth.REQUIRED_SCOPES[kind],
+      ...oauth.encryptedTokens({ accessToken: `${kind}-token`, refreshToken: `${kind}-refresh`, expiresIn: 14_000 }),
+      lastValidatedAt: new Date(),
+    })
+  }
+}
+
+async function pair(s: Client, name = 'Streaming PC'): Promise<{ device_id: string; secret: string; channel: string }> {
+  const r = await s.send('POST', s.path('/voice/pairing-code'))
+  expect(r.status).toBe(201)
+  const { code } = (await r.json()) as { code: string }
+  expect(code).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/)
+  // The app accepts the code however it was typed.
+  const res = await realFetch(`http://localhost:${server.port}/api/companion/pair`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: ` ${code.replace('-', '').toLowerCase()} `, name }),
+  })
+  expect(res.status).toBe(201)
+  return res.json() as never
+}
+
+/** The app's side of the connection: a socket that records what the server says. */
+function app_(): { ws: WebSocket; got: any[]; closed: Promise<number>; next: (type: string) => Promise<any> } {
+  const ws = new WebSocket(`ws://localhost:${server.port}/api/companion/ws`)
+  const got: any[] = []
+  const closed = new Promise<number>((res) => ws.addEventListener('close', (e) => res(e.code)))
+  ws.addEventListener('message', (e) => got.push(JSON.parse(String(e.data))))
+  const next = async (type: string) => {
+    const end = Date.now() + 4000
+    for (;;) {
+      const i = got.findIndex((m) => m.type === type)
+      if (i >= 0) return got.splice(i, 1)[0].payload
+      if (Date.now() > end) throw new Error(`no ${type}`)
+      await Bun.sleep(10)
+    }
+  }
+  return { ws, got, closed, next }
+}
+
+const opened = (ws: WebSocket) => new Promise((res) => ws.addEventListener('open', res))
+const say = (ws: WebSocket, type: string, payload: unknown) => ws.send(JSON.stringify({ type, payload }))
+
+test('a pairing code works once, only for the owner, and the app then connects with its secret', async () => {
+  const s = await setupStreamer()
+  await makeUser('mod@example.com', null)
+  await s.send('POST', s.path('/delegates'), { email: 'mod@example.com', permissions: ['live_chat'] })
+  const mod = await signIn('mod@example.com')
+  // Pairing hands out the streamer's voice commands, so delegates can't.
+  expect((await mod.send('POST', s.path('/voice/pairing-code'))).status).toBe(404)
+
+  const device = await pair(s)
+  expect(device.channel).toBeTruthy()
+  const [row] = await db.select().from(schema.companionDevices)
+  expect(row!.secretHash.equals(Buffer.from(device.secret))).toBe(false)
+
+  // A used code is gone.
+  const again = await s.send('POST', s.path('/voice/pairing-code'))
+  const used = (await again.json()) as { code: string }
+  const ok = await realFetch(`http://localhost:${server.port}/api/companion/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: used.code, name: 'PC' }) })
+  expect(ok.status).toBe(201)
+  const reused = await realFetch(`http://localhost:${server.port}/api/companion/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: used.code, name: 'PC' }) })
+  expect(reused.status).toBe(400)
+
+  const a = app_()
+  await opened(a.ws)
+  say(a.ws, 'hello', { device_id: device.device_id, secret: device.secret, version: '0.1.0' })
+  expect(await a.next('welcome')).toEqual({ channel: device.channel, settings: { wake_word: 'Assistant', speak_replies: true, post_to_chat: false } })
+  say(a.ws, 'ping', {})
+  await a.next('pong')
+  expect((await s.getJson(s.path('/voice'))).devices.find((d: any) => d.id === device.device_id).connected).toBe(true)
+
+  // Settings changes reach the app right away.
+  expect((await s.send('PUT', s.path('/voice'), { wake_word: ' Proto ', speak_replies: true, post_to_chat: true })).status).toBe(200)
+  expect(await a.next('settings')).toEqual({ wake_word: 'Proto', speak_replies: true, post_to_chat: true })
+  expect((await s.send('PUT', s.path('/voice'), { wake_word: 'P<script>', speak_replies: true, post_to_chat: true })).status).toBe(422)
+
+  // Removing the device closes its connection with the code that tells the app to pair again.
+  expect((await s.send('DELETE', s.path(`/voice/devices/${device.device_id}`))).status).toBe(204)
+  expect(await a.closed).toBe(CLOSE_UNPAIRED)
+})
+
+test('a wrong secret, or no hello in time, closes the connection', async () => {
+  const s = await setupStreamer()
+  const device = await pair(s)
+  const wrong = app_()
+  await opened(wrong.ws)
+  say(wrong.ws, 'hello', { device_id: device.device_id, secret: 'not-the-secret' })
+  expect(await wrong.closed).toBe(CLOSE_UNPAIRED)
+
+  companionTiming.helloMs = 50
+  const silent = app_()
+  await opened(silent.ws)
+  expect(await silent.closed).toBe(CLOSE_UNPAIRED)
+  // Asking before hello is refused too.
+  const rude = app_()
+  await opened(rude.ws)
+  say(rude.ws, 'transcript', { request_id: '1', text: 'clip that' })
+  expect(await rude.closed).toBe(CLOSE_UNPAIRED)
+  expect(prompts).toEqual([])
+})
+
+test('a question gets an AI answer to speak, a command changes the stream, and chat gets both when asked', async () => {
+  const s = await setupStreamer()
+  const device = await pair(s)
+  const a = app_()
+  await opened(a.ws)
+  say(a.ws, 'hello', { device_id: device.device_id, secret: device.secret })
+  await a.next('welcome')
+
+  // Commands need the channel account.
+  say(a.ws, 'transcript', { request_id: 'r1', text: 'Change the title to "Late night runs".', via: 'wake_word' })
+  expect(await a.next('reply')).toMatchObject({ request_id: 'r1', kind: 'error', text: expect.stringContaining('Connect your channel account') })
+  expect(patches).toEqual([])
+
+  await connectTwitch(s)
+  say(a.ws, 'transcript', { request_id: 'r2', text: 'what game are we playing?', via: 'wake_word' })
+  expect(await a.next('reply')).toEqual({ request_id: 'r2', text: 'We are playing Celeste.', kind: 'answer', speak: true })
+  // The streamer's words reach the model as the streamer, marked as speech.
+  expect(prompts[0]!.messages.at(-1)!.content).toContain('ownerchan (the streamer, speaking on stream)')
+  expect(chat).toEqual([])
+  const stored = await db.select().from(schema.chatMessages).where(eq(schema.chatMessages.tenantId, s.tenantId))
+  expect(stored.map((m) => m.source)).toEqual(['voice', 'assistant'])
+
+  await s.send('PUT', s.path('/voice'), { wake_word: 'Proto', speak_replies: false, post_to_chat: true })
+  await a.next('settings')
+  say(a.ws, 'transcript', { request_id: 'r3', text: 'Change the title to "Late night runs".', via: 'push_to_talk' })
+  expect(await a.next('reply')).toEqual({ request_id: 'r3', text: 'Title updated: Late night runs', kind: 'command', speak: false })
+  expect(patches).toEqual([{ title: 'Late night runs' }])
+  expect(chat).toEqual([{ broadcaster_id: 'b1', sender_id: 'bot1', message: 'Title updated: Late night runs' }])
+  const [audit] = await db.select().from(schema.auditLogs).where(eq(schema.auditLogs.action, 'stream.title_changed'))
+  expect(audit!.details).toMatchObject({ title: 'Late night runs', by: 'ownerchan', via: 'voice' })
+  a.ws.close()
+})
+
+test('voice commands are recognized in the words Whisper writes, and everything else is a question', () => {
+  expect(parseVoiceCommand('Clip that.')).toEqual({ kind: 'clip', value: '' })
+  expect(parseVoiceCommand(', make a clip!')).toEqual({ kind: 'clip', value: '' })
+  expect(parseVoiceCommand('please clip it')).toEqual({ kind: 'clip', value: '' })
+  expect(parseVoiceCommand('Set the category to Just Chatting.')).toEqual({ kind: 'category', value: 'Just Chatting' })
+  expect(parseVoiceCommand('switch the game to Elden Ring')).toEqual({ kind: 'category', value: 'Elden Ring' })
+  expect(parseVoiceCommand("Change the stream title to 'Chill vibes'")).toEqual({ kind: 'title', value: 'Chill vibes' })
+  expect(parseVoiceCommand("What's the title?")).toEqual({ kind: 'title', value: '' })
+  // Questions that merely mention clips or titles go to the AI.
+  expect(parseVoiceCommand('what was the best clip today?')).toBeNull()
+  expect(parseVoiceCommand('do you like the title?')).toBeNull()
+  expect(parseVoiceCommand('clip that guy is so funny')).toBeNull()
+})

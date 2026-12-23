@@ -21,6 +21,8 @@ import { settingsRoutes } from './routes/settings'
 import { channelRoutes, inviteRoutes, teamRoutes } from './routes/team'
 import { tenantTwitchRoutes, twitchCallback } from './routes/twitch'
 import { usageRoutes } from './routes/usage'
+import { companionPairRoutes, voiceRoutes } from './routes/voice'
+import { companionSocket, upgradeCompanion } from './companion'
 import { chatBots } from './twitch/chatbot'
 import * as oauth from './twitch/oauth'
 
@@ -72,12 +74,14 @@ tenant.route('/playground', playgroundRoutes)
 tenant.route('/twitch', tenantTwitchRoutes)
 tenant.route('/chat', chatRoutes)
 tenant.route('/discord', tenantDiscordRoutes)
+tenant.route('/voice', voiceRoutes)
 app.route('/api/tenants/:tenantId', tenant)
 app.route('/api/twitch', twitchCallback)
 app.route('/api/discord', discordCallback)
 app.route('/api/invites', inviteRoutes)
 app.route('/api/channels', channelRoutes)
 app.route('/api/admin', adminRoutes)
+app.route('/api/companion', companionPairRoutes)
 
 app.all('/api/*', (c) => c.json({ detail: 'Not found' }, 404))
 
@@ -108,7 +112,9 @@ async function validateTwitchTokens() {
 if (import.meta.main) {
   const server = Bun.serve({
     port: config.PORT,
-    fetch: (req, srv) => app.fetch(req, { requestIP: (r: Request) => srv.requestIP(r) }),
+    // The Windows companion's live connection; everything else is the Hono app.
+    fetch: (req, srv) => (upgradeCompanion(req, srv) ? undefined : app.fetch(req, { requestIP: (r: Request) => srv.requestIP(r) })),
+    websocket: companionSocket,
   })
   log.info(`Listening on ${server.port}`, { event: 'app.start' })
   setInterval(validateTwitchTokens, 3600_000)
