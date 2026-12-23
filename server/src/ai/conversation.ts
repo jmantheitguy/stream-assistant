@@ -6,7 +6,7 @@ import { log } from '../log'
 import { type GenerateRequest, type GenerateResult, ProviderError, type Usage, emptyUsage } from './base'
 import * as budget from './budget'
 import { type Price, PriceMissing, estimateTokens, fromMicros, getPrice, usageCost, worstCaseCost } from './pricing'
-import { TWITCH_MESSAGE_LIMIT, type ChatLine, buildDeveloperPrompt, buildMessages, findProhibited } from './prompt'
+import { TWITCH_MESSAGE_LIMIT, type ChatLine, buildDeveloperPrompt, buildMessages, findProhibited, looksLikeCode } from './prompt'
 import { streamInfo } from '../twitch/stream'
 import { ProviderUnavailable, getProvider, resolveApiKey } from './registry'
 
@@ -177,6 +177,7 @@ export async function replyToChat(input: {
     const banned = findProhibited(textOut, personality.prohibitedPhrases)
     if (!textOut) outcome.withheldReason = `The model returned no text (${result.incompleteReason || 'empty reply'})`
     else if (banned) outcome.withheldReason = `Reply contained the prohibited phrase '${banned}'`
+    else if (looksLikeCode(textOut)) outcome.withheldReason = 'Reply contained code, which Stream Assistant never posts'
     else reply = { text: textOut }
   } else {
     outcome.error = lastError

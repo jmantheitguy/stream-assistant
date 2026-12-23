@@ -103,6 +103,20 @@ test('a reply with a prohibited phrase is withheld from chat', async () => {
   expect(messages.map((m: { from_assistant: boolean }) => m.from_assistant)).toEqual([false])
 })
 
+test('a reply with code is withheld from chat, and normal chat with symbols is not', async () => {
+  const s = await setupStreamer()
+  // The reply a moderator had to delete from a real stream.
+  install(ok('Here’s a minimal Axum server: `use axum::{routing::get, Router}; #[tokio::main] async fn main() { let app = Router::new().route("/", get(|| async { "Hello, world!" })); }`'))
+  const body = await send(s, 'Yes')
+  expect(body.reply).toBeNull()
+  expect(body.withheld_reason).toContain('code')
+  // Without backticks, it still takes two signs of code.
+  install(ok('let app = Router::new(); app.await.unwrap();'))
+  expect((await send(s, 'again')).reply).toBeNull()
+  install(ok('Ok :) that boss => pain. GG (╯°□°)╯ next run {maybe}!'))
+  expect((await send(s, 'rip')).reply).toBe('Ok :) that boss => pain. GG (╯°□°)╯ next run {maybe}!')
+})
+
 async function setBudget(tenantId: string, values: Partial<typeof schema.budgetSettings.$inferInsert>) {
   await db.update(schema.budgetSettings).set(values).where(eq(schema.budgetSettings.tenantId, tenantId))
 }
