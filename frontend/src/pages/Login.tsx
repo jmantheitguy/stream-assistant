@@ -108,7 +108,7 @@ export default function Login({ forgot = false }: { forgot?: boolean }) {
     <AuthShell
       title={needsSetup ? 'Set up Stream Assistant' : 'Sign in'}
       description={
-        needsSetup ? 'Create the administrator account. You need the setup token from the server configuration.' : 'Sign in to manage your AI co-host.'
+        needsSetup ? 'Create the administrator account. You need the setup token from the server configuration.' : 'Sign in to manage your stream bot.'
       }
     >
       <form onSubmit={submit} className="space-y-4 rounded-xl border border-line bg-panel p-6">
