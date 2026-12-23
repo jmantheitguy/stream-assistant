@@ -417,6 +417,10 @@ test('the streamer and mods change the title and category from chat; the bot con
     { action: 'stream.title_changed', details: { title: 'Road to 100 followers!', by: 'modsam', via: 'chat' } },
     { action: 'stream.category_changed', details: { category: 'Fortnite', by: 'ownerchan', via: 'chat' } },
   ])
+  // Plain words work too, with no AI request, and only the outer quotes come off the new title.
+  expect(await handle(ctx, msg('@mybot Please change the title to "🚨 "Test Stream" 🚨 (Story Spoilers) | !discord"', 'modsam', mod))).toBe('stream_command')
+  expect(patches.at(-1)!.body).toEqual({ title: '🚨 "Test Stream" 🚨 (Story Spoilers) | !discord' })
+  expect(prompts).toHaveLength(1)
 })
 
 test('viewers cannot change the stream, and mods only while the stream group allows them', async () => {

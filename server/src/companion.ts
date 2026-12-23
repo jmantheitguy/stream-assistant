@@ -19,7 +19,7 @@ import { db, schema } from './db'
 import { log } from './log'
 import { RateLimiter, hashToken } from './security'
 import { sendChatMessage } from './twitch/api'
-import { type StreamCommand, runStreamCommand } from './twitch/chatbot'
+import { parseNaturalCommand, runStreamCommand } from './twitch/chatbot'
 import * as oauth from './twitch/oauth'
 
 export const COMPANION_PATH = '/api/companion/ws'
@@ -47,27 +47,6 @@ export async function voiceSettings(tenantId: string): Promise<VoiceSettings> {
   return { wake_word: row?.wakeWord ?? 'Assistant', speak_replies: row?.speakReplies ?? true, post_to_chat: row?.postToChat ?? false }
 }
 
-// ---- What the streamer said ----
-
-const tail = /[\s.!?,]*$/
-const unquote = (s: string) => s.trim().replace(tail, '').replace(/^["“'‘](.*)["”'’]$/, '$1').trim()
-
-/**
- * Stream changes the streamer can ask for out loud, in the words Whisper writes down:
- * "clip that", "change the title to …", "set the category to …", "what's the title?".
- */
-export function parseVoiceCommand(text: string): StreamCommand | null {
-  const t = text.trim().replace(/^[\s,.!?:;]+/, '').replace(/^please\s+/i, '')
-  if (/^(?:(?:make|create|take|grab)\s+)?(?:a\s+)?clip(?:\s+(?:that|this|it))?(?:\s+please)?[\s.!]*$/i.test(t)) return { kind: 'clip', value: '' }
-  let m = /^(?:change|set|update|make)\s+(?:the\s+)?(?:stream\s+)?title\s+to\s+([\s\S]+)$/i.exec(t)
-  if (m) return { kind: 'title', value: unquote(m[1]!) }
-  m = /^(?:change|set|switch|update)\s+(?:the\s+)?(?:stream\s+)?(?:category|game)\s+to\s+([\s\S]+)$/i.exec(t)
-  if (m) return { kind: 'category', value: unquote(m[1]!) }
-  if (/^what(?:'s|\s+is)\s+the\s+(?:stream\s+)?title[\s?.!]*$/i.test(t)) return { kind: 'title', value: '' }
-  if (/^what(?:'s|\s+is)\s+the\s+(?:stream\s+)?category[\s?.!]*$/i.test(t)) return { kind: 'category', value: '' }
-  return null
-}
-
 async function connection(tenantId: string, kind: 'broadcaster' | 'bot') {
   const c = schema.twitchConnections
   const [row] = await db
@@ -85,7 +64,7 @@ export interface VoiceAnswer {
 /** Turns one question or command from the streamer into what the bot says back. */
 export async function answerStreamer(tenantId: string, text: string): Promise<VoiceAnswer> {
   const broadcaster = await connection(tenantId, 'broadcaster')
-  const command = parseVoiceCommand(text)
+  const command = parseNaturalCommand(text)
   let answer: VoiceAnswer
   if (command) {
     if (!broadcaster) return { kind: 'error', text: 'Connect your channel account on the Twitch page first.' }

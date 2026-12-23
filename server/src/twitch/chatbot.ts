@@ -95,12 +95,37 @@ export interface StreamCommand {
   value: string // empty: report the current one (ignored for clips)
 }
 
-/** "@bot title New title", "@bot category Just Chatting" (or "game"), "@bot clip". Must start with the mention. */
+/**
+ * "@bot title New title", "@bot category Just Chatting" (or "game"), "@bot clip", or the same in
+ * plain words, such as "@bot please change the title to …". Must start with the mention.
+ */
 export function parseStreamCommand(ctx: ChatContext, text: string): StreamCommand | null {
-  const m = /^@(\w+)[,:]?\s+(title|category|game|clip)\b[,:!.]?\s*([\s\S]*)$/i.exec(text.trim())
+  const m = /^@(\w+)[,:]?\s+([\s\S]*)$/i.exec(text.trim())
   if (!m || m[1]!.toLowerCase() !== ctx.botLogin.toLowerCase()) return null
-  const word = m[2]!.toLowerCase()
-  return { kind: word === 'title' || word === 'clip' ? word : 'category', value: m[3]!.trim() }
+  const short = /^(title|category|game|clip)\b[,:!.]?\s*([\s\S]*)$/i.exec(m[2]!)
+  if (!short) return parseNaturalCommand(m[2]!)
+  const word = short[1]!.toLowerCase()
+  return { kind: word === 'title' || word === 'clip' ? word : 'category', value: short[2]!.trim() }
+}
+
+const tail = /[\s.!?,]*$/
+const unquote = (s: string) => s.trim().replace(tail, '').replace(/^["“'‘](.*)["”'’]$/, '$1').trim()
+
+/**
+ * Stream changes asked for in plain words, as the streamer says them out loud (in the words
+ * Whisper writes down) or as someone writes them to the bot in chat:
+ * "clip that", "change the title to …", "set the category to …", "what's the title?".
+ */
+export function parseNaturalCommand(text: string): StreamCommand | null {
+  const t = text.trim().replace(/^[\s,.!?:;]+/, '').replace(/^please\s+/i, '')
+  if (/^(?:(?:make|create|take|grab)\s+)?(?:a\s+)?clip(?:\s+(?:that|this|it))?(?:\s+please)?[\s.!]*$/i.test(t)) return { kind: 'clip', value: '' }
+  let m = /^(?:change|set|update|make)\s+(?:the\s+)?(?:stream\s+)?title\s+to\s+([\s\S]+)$/i.exec(t)
+  if (m) return { kind: 'title', value: unquote(m[1]!) }
+  m = /^(?:change|set|switch|update)\s+(?:the\s+)?(?:stream\s+)?(?:category|game)\s+to\s+([\s\S]+)$/i.exec(t)
+  if (m) return { kind: 'category', value: unquote(m[1]!) }
+  if (/^what(?:'s|\s+is)\s+the\s+(?:stream\s+)?title[\s?.!]*$/i.test(t)) return { kind: 'title', value: '' }
+  if (/^what(?:'s|\s+is)\s+the\s+(?:stream\s+)?category[\s?.!]*$/i.test(t)) return { kind: 'category', value: '' }
+  return null
 }
 
 /** Who asked for a stream change, for the activity log and the Discord post. */
