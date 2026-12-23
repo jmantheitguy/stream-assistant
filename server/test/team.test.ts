@@ -48,7 +48,9 @@ const tenants = (me: { memberships: { tenant_id: string; role: string }[] }) => 
 test('granting an existing account gives access at once, next to its own channel', async () => {
   const s = await setupStreamer()
   const ownChannel = await makeUser('ally@example.com', 'streamer')
-  expect(await grant(s, 'Ally@Example.com', 'manager')).toEqual({ status: 'granted', emailed: true })
+  // No email for this: the free Resend quota is kept for sign-up links and resets.
+  expect(await grant(s, 'Ally@Example.com', 'manager')).toEqual({ status: 'granted', emailed: false })
+  expect(outbox).toEqual([])
   const ally = await signIn('ally@example.com')
   expect(tenants(await ally.getJson('/api/auth/me'))).toEqual([
     [ownChannel, 'streamer'],
@@ -208,7 +210,7 @@ test('the owner can hand the channel to a delegate and stays on as a manager', a
     ['owner@example.com', 'manager'],
     ['heir@example.com', 'streamer'],
   ])
-  expect(outbox.map((x) => [x.to, x.subject])).toEqual([['heir@example.com', 'You now own ownerchan on Stream Assistant']])
+  expect(outbox).toEqual([])
   // The old owner can no longer transfer it.
   expect((await s.send('POST', s.path('/transfer'), { user_id: heirId, password: PASSWORD })).status).toBe(403)
 })

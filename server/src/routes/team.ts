@@ -145,13 +145,8 @@ export const teamRoutes = new Hono<AppEnv>()
         await tx.insert(m).values({ userId: existing.id, tenantId, role, permissions: access.permissions, teamRoleId: access.teamRoleId })
         await audit(tx, 'member.granted', { actorUserId: actor.id, tenantId, ip: clientIp(c), details })
       })
-      const emailed = await sendEmail(
-        message(body.email, `You can now help run ${channel!.name}`, [intro, 'Sign in and pick the channel from the channel menu.'], {
-          label: 'Open Stream Assistant',
-          url: appUrl(),
-        }),
-      )
-      return c.json({ status: 'granted', emailed }, 201)
+      // No email here: the free Resend plan is kept for sign-up links and password resets.
+      return c.json({ status: 'granted', emailed: false }, 201)
     }
     const token = newToken()
     const expiresAt = new Date(Date.now() + INVITE_TTL_MS)
@@ -309,7 +304,7 @@ export const teamRoutes = new Hono<AppEnv>()
       throw new HttpError(400, 'Your password is incorrect')
     }
     // Only the signed-in owner can transfer, even though platform admins pass ownerOnly.
-    const target = await db.transaction(async (tx) => {
+    await db.transaction(async (tx) => {
       const rows = await tx.select({ userId: m.userId, role: m.role }).from(m).where(eq(m.tenantId, tenantId)).for('update')
       if (!rows.some((r) => r.userId === user.id && r.role === 'streamer')) throw new HttpError(403, 'Only the channel owner can transfer it')
       const next = rows.find((r) => r.userId === body.user_id)
@@ -317,26 +312,13 @@ export const teamRoutes = new Hono<AppEnv>()
       // The old owner keeps every permission; only team management and ownership move.
       await tx.update(m).set({ role: 'manager', permissions: [...PERMISSIONS], teamRoleId: null }).where(and(eq(m.tenantId, tenantId), eq(m.userId, user.id)))
       await tx.update(m).set({ role: 'streamer', permissions: [], teamRoleId: null }).where(and(eq(m.tenantId, tenantId), eq(m.userId, body.user_id)))
-      const [person] = await tx.select({ name: schema.user.name, email: schema.user.email }).from(schema.user).where(eq(schema.user.id, body.user_id))
+      const [person] = await tx.select({ name: schema.user.name }).from(schema.user).where(eq(schema.user.id, body.user_id))
       await audit(tx, 'channel.transferred', { actorUserId: user.id, tenantId, ip: clientIp(c), details: { to: person!.name, from_role: next.role } })
-      return person!
     }).catch((err) => {
       // A unique index keeps each account to one owned channel, even under concurrent requests.
       if (isUniqueViolation(err)) throw new HttpError(409, 'That person already owns a channel. Each account can own one.')
       throw err
     })
-    const [channel] = await db.select({ name: schema.tenants.name }).from(schema.tenants).where(eq(schema.tenants.id, tenantId))
-    void sendEmail(
-      message(
-        target.email,
-        `You now own ${channel!.name} on Stream Assistant`,
-        [
-          `${user.name} transferred ${channel!.name} to you. You now control its AI keys, Twitch connections, and who has access.`,
-          `${user.name} stays on with full access except managing the team. You can change that on the Team access page.`,
-        ],
-        { label: 'Open Stream Assistant', url: appUrl() },
-      ),
-    )
     return c.json(await me(user, session.token))
   })
 
