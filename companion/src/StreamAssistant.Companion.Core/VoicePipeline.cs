@@ -28,7 +28,7 @@ public interface ITranscriptSink
 /// </summary>
 public sealed partial class VoicePipeline(ITranscriber transcriber, ITranscriptSink sink, ISpeaker speaker, Func<string> wakeWord, Func<DateTimeOffset> now)
 {
-    public static readonly TimeSpan FollowUpWindow = TimeSpan.FromSeconds(8);
+    public static readonly TimeSpan FollowUpWindow = TimeSpan.FromSeconds(12);
 
     DateTimeOffset _followUpUntil = DateTimeOffset.MinValue;
     int _speaking;

@@ -13,7 +13,10 @@ public class WakeWordTests
     [InlineData("Proto.", "")]
     [InlineData("Protow, what's the title?", "what's the title?")] // as Whisper wrote it under Wine
     [InlineData("Broto, clip that", "clip that")]
-    public void FindsTheWakeWordAtTheStart(string heard, string expected) =>
+    [InlineData("Prodo, what's the stream title?", "what's the stream title?")] // as ElevenLabs wrote it
+    [InlineData("Okay. Um, let's see here. Proto, what's the stream title?", "what's the stream title?")] // after a lead-in
+    [InlineData("That's it! So Proto clip that", "clip that")]
+    public void FindsTheWakeWordAtTheStartOfASentence(string heard, string expected) =>
         Assert.Equal(expected, WakeWord.Match(heard, "Proto"));
 
     [Theory]
@@ -22,6 +25,9 @@ public class WakeWordTests
     [InlineData("Pronto, guys")] // a letter added in the middle
     [InlineData("Protos2 is out")] // a trailing digit, not a slip
     [InlineData("Hey you, Proto, listen")] // "you" is not a filler
+    [InlineData("Okay. I'm testing Proto for stream")] // mid-sentence after a lead-in
+    [InlineData("Prado, guys")] // a vowel off is a different word
+    [InlineData("Brodo, clip that")] // two sounds off
     [InlineData("")]
     public void IgnoresSpeechThatIsNotAddressedToIt(string heard) =>
         Assert.Null(WakeWord.Match(heard, "Proto"));

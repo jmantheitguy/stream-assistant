@@ -20,7 +20,8 @@ public static partial class WakeWord
 
     /// <summary>
     /// The words after the wake word; an empty string when only the wake word was said;
-    /// null when the utterance doesn't start with it.
+    /// null when no sentence in the utterance starts with it. A sentence counts, not only the
+    /// first, since one utterance often holds a lead-in: "Okay, let's see. Proto, what's the title?"
     /// </summary>
     public static string? Match(string transcript, string wakeWord)
     {
@@ -28,10 +29,21 @@ public static partial class WakeWord
         if (target.Length == 0) return null;
         var wakeWords = Word().Matches(wakeWord).Count;
         var words = Word().Matches(transcript);
-        // Up to two fillers before it ("Hey", "Okay so").
-        for (var start = 0; start <= Math.Min(2, words.Count - 1); start++)
+        for (var sentence = 0; sentence < words.Count; sentence++)
         {
-            if (start > 0 && !Fillers.Contains(Clean(words[start - 1].Value))) break;
+            var between = transcript[(sentence == 0 ? 0 : words[sentence - 1].Index + words[sentence - 1].Length)..words[sentence].Index];
+            if (sentence > 0 && between.IndexOfAny(['.', '!', '?']) < 0) continue;
+            if (MatchAt(transcript, words, sentence, target, wakeWords) is { } after) return after;
+        }
+        return null;
+    }
+
+    static string? MatchAt(string transcript, MatchCollection words, int sentence, string target, int wakeWords)
+    {
+        // Up to two fillers before it ("Hey", "Okay so").
+        for (var start = sentence; start <= Math.Min(sentence + 2, words.Count - 1); start++)
+        {
+            if (start > sentence && !Fillers.Contains(Clean(words[start - 1].Value))) break;
             var joined = "";
             // The wake word may come out split ("Pro to") or as one word ("StreamAssistant").
             for (var end = start; end < Math.Min(words.Count, start + wakeWords + 1); end++)
@@ -55,7 +67,9 @@ public static partial class WakeWord
         if (target.Length is >= 4 and < 6)
         {
             if (heard.Length == target.Length + 1 && heard.StartsWith(target) && char.IsLetter(heard[^1])) return true;
-            if (heard.Length == target.Length && heard[1..] == target[1..] && SoundAlikes.Any(p => p.Contains(heard[0]) && p.Contains(target[0]))) return true;
+            // One sound written as its voiced or unvoiced twin: "Broto", "Prodo".
+            var differ = Enumerable.Range(0, Math.Min(heard.Length, target.Length)).Where(i => heard[i] != target[i]).ToList();
+            if (heard.Length == target.Length && differ is [var at] && SoundAlikes.Any(p => p.Contains(heard[at]) && p.Contains(target[at]))) return true;
         }
         var allowed = target.Length >= 10 ? 2 : target.Length >= 6 ? 1 : 0;
         return allowed > 0 && Math.Abs(heard.Length - target.Length) <= allowed && Distance(heard, target) <= allowed;

@@ -58,13 +58,16 @@ public class VoicePipelineTests
         await Say(p, "Proto?");
         _now += TimeSpan.FromSeconds(3);
         await Say(p, "Clip that.");
-        // The window closes after one question, and after eight seconds.
+        // The window closes after one question, and after twelve seconds.
         await Say(p, "and say hi to chat");
         await Say(p, "Proto.");
-        _now += TimeSpan.FromSeconds(9);
+        _now += TimeSpan.FromSeconds(10); // as long as a real pause in testing took
+        await Say(p, "What's the stream title?");
+        await Say(p, "Proto.");
+        _now += TimeSpan.FromSeconds(13);
         await Say(p, "never mind");
-        Assert.Equal(2, woke);
-        Assert.Equal([("Clip that.", "wake_word")], _fake.Sent);
+        Assert.Equal(3, woke);
+        Assert.Equal([("Clip that.", "wake_word"), ("What's the stream title?", "wake_word")], _fake.Sent);
     }
 
     [Fact]
