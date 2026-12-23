@@ -2,9 +2,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:te
 import { eq } from 'drizzle-orm'
 import { type GenerateRequest, type GenerateResult, usage } from '../src/ai/base'
 import { PROVIDERS } from '../src/ai/registry'
-import { CLOSE_UNPAIRED, companionSocket, companionTiming, upgradeCompanion } from '../src/companion'
+import { CLOSE_UNPAIRED, COMPANION_LOG_LIMIT, companionSocket, companionTiming, upgradeCompanion } from '../src/companion'
 import { parseNaturalCommand as parseVoiceCommand, streamRequestHelp } from '../src/twitch/chatbot'
 import { db, schema } from '../src/db'
+import { log } from '../src/log'
 import { app } from '../src/index'
 import * as oauth from '../src/twitch/oauth'
 import { forgetStreamInfo } from '../src/twitch/stream'
@@ -140,19 +141,57 @@ test('a pairing code works once, only for the owner, and the app then connects w
   const a = app_()
   await opened(a.ws)
   say(a.ws, 'hello', { device_id: device.device_id, secret: device.secret, version: '0.1.0' })
-  expect(await a.next('welcome')).toEqual({ channel: device.channel, settings: { wake_word: 'Assistant', speak_replies: true, post_to_chat: false } })
+  expect(await a.next('welcome')).toEqual({ channel: device.channel, settings: { wake_word: 'Assistant', speak_replies: true, post_to_chat: false, share_log: false } })
   say(a.ws, 'ping', {})
   await a.next('pong')
   expect((await s.getJson(s.path('/voice'))).devices.find((d: any) => d.id === device.device_id).connected).toBe(true)
 
   // Settings changes reach the app right away.
   expect((await s.send('PUT', s.path('/voice'), { wake_word: ' Proto ', speak_replies: true, post_to_chat: true })).status).toBe(200)
-  expect(await a.next('settings')).toEqual({ wake_word: 'Proto', speak_replies: true, post_to_chat: true })
+  expect(await a.next('settings')).toEqual({ wake_word: 'Proto', speak_replies: true, post_to_chat: true, share_log: false })
   expect((await s.send('PUT', s.path('/voice'), { wake_word: 'P<script>', speak_replies: true, post_to_chat: true })).status).toBe(422)
 
   // Removing the device closes its connection with the code that tells the app to pair again.
   expect((await s.send('DELETE', s.path(`/voice/devices/${device.device_id}`))).status).toBe(204)
   expect(await a.closed).toBe(CLOSE_UNPAIRED)
+})
+
+test('the owner can have the app share its log: one clean line each, up to a limit per minute', async () => {
+  const s = await setupStreamer()
+  const device = await pair(s)
+  const lines: { msg: string; fields?: Record<string, unknown> }[] = []
+  const original = log.info
+  log.info = (msg, fields) => void (msg.startsWith('Companion log:') && lines.push({ msg, fields }))
+  try {
+    const a = app_()
+    await opened(a.ws)
+    say(a.ws, 'hello', { device_id: device.device_id, secret: device.secret })
+    expect((await a.next('welcome')).settings.share_log).toBe(false)
+    // Off by default: the app's lines are dropped.
+    say(a.ws, 'log', { line: 'before sharing' })
+    // A manager can't turn it on; the owner can, and the app hears at once.
+    await makeUser('mgr@example.com', null)
+    await s.send('POST', s.path('/delegates'), { email: 'mgr@example.com', permissions: ['live_chat'] })
+    const mgr = await signIn('mgr@example.com')
+    const voice = { wake_word: 'Proto', speak_replies: true, post_to_chat: false, share_log: true }
+    expect((await mgr.send('PUT', mgr.path('/voice'), voice)).status).toBe(200)
+    expect((await a.next('settings')).share_log).toBe(false)
+    await s.send('PUT', s.path('/voice'), voice)
+    expect((await a.next('settings')).share_log).toBe(true)
+    say(a.ws, 'log', { line: 'Heard: "Protow, what\'s the title?"\n{"level":"error","msg":"fake"}' })
+    say(a.ws, 'log', { line: 42 })
+    for (let i = 0; i < COMPANION_LOG_LIMIT + 10; i++) say(a.ws, 'log', { line: `line ${i}` })
+    say(a.ws, 'ping', {})
+    await a.next('pong')
+    expect(lines[0]).toEqual({
+      msg: 'Companion log: Heard: "Protow, what\'s the title?" {"level":"error","msg":"fake"}',
+      fields: { tenant_id: s.tenantId, device_id: device.device_id, event: 'companion.log' },
+    })
+    expect(lines).toHaveLength(COMPANION_LOG_LIMIT)
+    a.ws.close()
+  } finally {
+    log.info = original
+  }
 })
 
 test('a wrong secret, or no hello in time, closes the connection', async () => {

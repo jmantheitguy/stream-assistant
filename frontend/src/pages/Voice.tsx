@@ -9,6 +9,7 @@ interface Settings {
   wake_word: string
   speak_replies: boolean
   post_to_chat: boolean
+  share_log: boolean
 }
 
 interface Device {
@@ -195,12 +196,22 @@ export default function VoicePage() {
         <div className="mt-4 max-w-xl divide-y divide-line border-t border-line">
           <Toggle title="Read answers aloud" help="Uses the app’s own natural voice, which runs on your PC. Pick a voice in the app’s settings." checked={form.speak_replies} onChange={(v) => set('speak_replies', v)} disabled={!canEdit} />
           <Toggle title="Also post answers in chat" help="Viewers see what you asked and what it said back." checked={form.post_to_chat} onChange={(v) => set('post_to_chat', v)} disabled={!canEdit} />
+          <Toggle
+            title="Send the app’s log for troubleshooting"
+            help={isOwner ? 'Paired PCs send their log to the Stream Assistant server while this is on. The log includes everything the app hears, not only questions, so turn it off after testing.' : 'Only the channel owner can turn this on.'}
+            checked={form.share_log}
+            onChange={(v) => set('share_log', v)}
+            disabled={!canEdit || !isOwner}
+          />
         </div>
       </Card>
 
       {canEdit && <SaveBar dirty={dirty} saving={saving} onSave={save} onReset={() => setForm(saved)} message={message} />}
       <p className="mt-6 flex items-center gap-1.5 text-xs text-faint">
-        <Mic size={13} /> The app only sends text after it hears the wake word or you press the key. Pause it any time from its tray icon.
+        <Mic size={13} />
+        {saved.share_log
+          ? 'Log sharing is on: paired PCs send everything they hear to the server log. Turn it off when you’re done testing.'
+          : 'The app only sends text after it hears the wake word or you press the key. Pause it any time from its tray icon.'}
       </p>
     </div>
   )

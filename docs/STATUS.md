@@ -43,6 +43,7 @@ Last updated: 2026-12-23.
 ## Known issues
 
 - The Windows app has only run in CI on a Windows server (build, tests, and a self-test where a Windows voice asks a question that Whisper must hear). It has not been tried with a real microphone, a game running, or on a PC without internet at first start. Windows SmartScreen will warn on first run because the exe is not code-signed; signing needs a paid certificate.
+- While testing, the channel owner can turn on "Send the app's log for troubleshooting" on the Voice page. Paired apps (0.1.4 and later) then send each log line, including everything they hear, to the server log as `Companion log: …` with the channel and device, at most 120 lines a minute per PC. It is off by default; delegates can't turn it on.
 - The built-in voice has been tested under Wine 10 with PulseAudio in an orb (pairing, listening, Whisper, the wake word, and spoken answers all work), and on real Windows only through the CI self-test. The push-to-talk key is untested under Wine.
 
 - OpenAI prompt caching needs a stable prefix of at least 1,024 tokens. A typical personality prompt is shorter, so cached tokens will probably read 0 until the personality grows. The explicit breakpoint request has not run against the live API yet.

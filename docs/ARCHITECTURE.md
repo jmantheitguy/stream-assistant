@@ -150,9 +150,10 @@ Connection: the app opens `wss://<app>/api/companion/ws` and must send `hello {d
 | --- | --- | --- |
 | app → server | `hello` | First message. A wrong or removed device is closed with code 4401, and the app stops and asks to pair again. |
 | server → app | `welcome` | `{channel, settings}` after a good hello. A second connection for the same device replaces the first (close 4000). |
-| server → app | `settings` | `{wake_word, speak_replies, post_to_chat}`, pushed whenever the Voice page saves. |
+| server → app | `settings` | `{wake_word, speak_replies, post_to_chat, share_log}`, pushed whenever the Voice page saves. |
 | app → server | `transcript` | `{request_id, text, via}` where `via` is `wake_word` or `push_to_talk`. Text only; audio never leaves the PC. |
 | server → app | `reply` | `{request_id, text, kind, speak}`. `kind` is `answer`, `command`, or `error`; `speak` says whether to read it aloud. |
+| app → server | `log` | `{line}`: one line of the app's log, sent only while the owner's `share_log` setting is on; the server writes it to its log and drops lines when sharing is off or past 120 a minute. |
 | both | `ping` / `pong` | The app pings every 20 s. |
 
 Handling: the server takes one transcript at a time per device and at most 30 per ten minutes. "Clip that", "change the title to …", "set the category to …", and "what's the title/category" run the same stream commands as `@bot` in chat, as the broadcaster, with no AI call. Anything else goes to the AI as a high-priority question from the streamer, using the channel's personality and budget, and is posted to chat too when that setting is on. Reconnects back off from 1 s to 60 s.

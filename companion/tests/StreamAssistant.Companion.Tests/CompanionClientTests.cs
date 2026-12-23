@@ -127,9 +127,14 @@ public class CompanionClientTests
         Assert.Equal(new Reply("r1", "You said: what game is this?", "answer", true), replies.Single());
 
         server.Sockets.TryPeek(out var ws);
-        await FakeServer.Send(ws!, "settings", new { wake_word = "Synthe", speak_replies = false, post_to_chat = true });
+        await FakeServer.Send(ws!, "settings", new { wake_word = "Synthe", speak_replies = false, post_to_chat = true, share_log = true });
         await Until(() => settings.Count == 2);
-        Assert.Equal(new VoiceSettings("Synthe", false, true), client.Settings);
+        Assert.Equal(new VoiceSettings("Synthe", false, true, ShareLog: true), client.Settings);
+
+        // A shared log line reaches the server as a "log" message.
+        await client.SendLogAsync("Heard: \"Protow\"");
+        await Until(() => server.Received.Any(m => m.GetProperty("type").GetString() == "log"));
+        Assert.Equal("Heard: \"Protow\"", server.Received.Single(m => m.GetProperty("type").GetString() == "log").GetProperty("payload").GetProperty("line").GetString());
 
         cts.Cancel();
         await run;

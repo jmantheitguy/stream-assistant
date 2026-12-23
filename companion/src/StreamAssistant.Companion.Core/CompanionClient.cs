@@ -8,7 +8,9 @@ namespace StreamAssistant.Companion.Core;
 public sealed record VoiceSettings(
     [property: JsonPropertyName("wake_word")] string WakeWord,
     [property: JsonPropertyName("speak_replies")] bool SpeakReplies,
-    [property: JsonPropertyName("post_to_chat")] bool PostToChat);
+    [property: JsonPropertyName("post_to_chat")] bool PostToChat,
+    // Set by the channel owner on the dashboard: also send the app's log to the server.
+    [property: JsonPropertyName("share_log")] bool ShareLog = false);
 
 public sealed record Reply(
     [property: JsonPropertyName("request_id")] string RequestId,
@@ -146,6 +148,14 @@ public sealed class CompanionClient(Uri server, string deviceId, string secret, 
         {
             return false;
         }
+    }
+
+    /// <summary>Sends a line of the app's log to the server's log. Dropped when not connected.</summary>
+    public async Task SendLogAsync(string line)
+    {
+        if (State != ConnectionState.Connected) return;
+        try { await SendAsync("log", new { line }, CancellationToken.None); }
+        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException) { }
     }
 
     void SetState(ConnectionState state, string? detail)

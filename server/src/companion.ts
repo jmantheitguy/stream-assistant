@@ -40,11 +40,12 @@ export interface VoiceSettings {
   wake_word: string
   speak_replies: boolean
   post_to_chat: boolean
+  share_log: boolean
 }
 
 export async function voiceSettings(tenantId: string): Promise<VoiceSettings> {
   const [row] = await db.select().from(schema.voiceSettings).where(eq(schema.voiceSettings.tenantId, tenantId))
-  return { wake_word: row?.wakeWord ?? 'Assistant', speak_replies: row?.speakReplies ?? true, post_to_chat: row?.postToChat ?? false }
+  return { wake_word: row?.wakeWord ?? 'Assistant', speak_replies: row?.speakReplies ?? true, post_to_chat: row?.postToChat ?? false, share_log: row?.shareLog ?? false }
 }
 
 async function connection(tenantId: string, kind: 'broadcaster' | 'bot') {
@@ -108,6 +109,26 @@ interface Conn {
   tenantId: string | null
   busy: boolean
   helloTimer: ReturnType<typeof setTimeout> | null
+  /** Log lines shared by the app this minute, and when the minute started. */
+  logs: { count: number; since: number }
+  /** Whether the owner turned log sharing on; lines from an app that ignores it are dropped. */
+  shareLog: boolean
+}
+
+/** Shared log lines per device per minute; the rest are dropped. */
+export const COMPANION_LOG_LIMIT = 120
+
+/** A line from the app's own log, shared when the streamer turned that on in the app. */
+function shareLog(ws: ServerWebSocket<Conn>, payload: unknown) {
+  const line = (payload as { line?: unknown } | null)?.line
+  if (typeof line !== 'string' || !ws.data.shareLog) return
+  const now = Date.now()
+  if (now - ws.data.logs.since >= 60_000) ws.data.logs = { count: 0, since: now }
+  if (++ws.data.logs.count > COMPANION_LOG_LIMIT) return
+  // One line, no control characters, so a line can't pose as another log entry.
+  // oxlint-disable-next-line no-control-regex
+  const clean = line.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 500)
+  log.info(`Companion log: ${clean}`, { tenant_id: ws.data.tenantId, device_id: ws.data.deviceId, event: 'companion.log' })
 }
 
 const live = new Map<string, ServerWebSocket<Conn>>()
@@ -121,7 +142,7 @@ const send = (ws: ServerWebSocket<Conn>, type: string, payload: unknown = {}) =>
 
 export function upgradeCompanion(req: Request, server: Server<Conn>): boolean {
   if (new URL(req.url).pathname !== COMPANION_PATH) return false
-  return server.upgrade(req, { data: { deviceId: null, tenantId: null, busy: false, helloTimer: null } })
+  return server.upgrade(req, { data: { deviceId: null, tenantId: null, busy: false, helloTimer: null, logs: { count: 0, since: 0 }, shareLog: false } })
 }
 
 /** Paired devices of a channel that are connected right now. */
@@ -135,7 +156,11 @@ export function closeDevice(deviceId: string) {
 /** Sends changed voice settings to the channel's connected apps. */
 export async function pushSettings(tenantId: string) {
   const settings = await voiceSettings(tenantId)
-  for (const ws of live.values()) if (ws.data.tenantId === tenantId) send(ws, 'settings', settings)
+  for (const ws of live.values()) {
+    if (ws.data.tenantId !== tenantId) continue
+    ws.data.shareLog = settings.share_log
+    send(ws, 'settings', settings)
+  }
 }
 
 async function hello(ws: ServerWebSocket<Conn>, payload: unknown) {
@@ -155,7 +180,9 @@ async function hello(ws: ServerWebSocket<Conn>, payload: unknown) {
   await db.update(schema.companionDevices).set({ lastSeenAt: new Date() }).where(eq(schema.companionDevices.id, device.id))
   const [tenant] = await db.select({ name: schema.tenants.name }).from(schema.tenants).where(eq(schema.tenants.id, device.tenantId))
   log.info('Companion connected', { tenant_id: device.tenantId, event: 'companion.connected', version: parsed.data!.version })
-  send(ws, 'welcome', { channel: tenant?.name ?? '', settings: await voiceSettings(device.tenantId) })
+  const settings = await voiceSettings(device.tenantId)
+  ws.data.shareLog = settings.share_log
+  send(ws, 'welcome', { channel: tenant?.name ?? '', settings })
 }
 
 async function transcript(ws: ServerWebSocket<Conn>, payload: unknown) {
@@ -209,6 +236,7 @@ export const companionSocket: WebSocketHandler<Conn> = {
     }
     if (msg.type === 'ping') send(ws, 'pong')
     else if (msg.type === 'transcript') await transcript(ws, msg.payload)
+    else if (msg.type === 'log') shareLog(ws, msg.payload)
   },
   close(ws) {
     if (ws.data.helloTimer) clearTimeout(ws.data.helloTimer)

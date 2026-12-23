@@ -21,6 +21,7 @@ const SettingsBody = z.object({
     .regex(/^[\p{L}\p{N}' -]+$/u, 'Use letters, numbers, and spaces only'),
   speak_replies: z.boolean(),
   post_to_chat: z.boolean(),
+  share_log: z.boolean().optional(),
 })
 const PairBody = z.object({ code: z.string().max(20), name: z.string().trim().min(1).max(64) })
 
@@ -38,8 +39,10 @@ export const voiceRoutes = new Hono<AppEnv>()
 
   .put('/', allowedTo('live_chat'), async (c) => {
     const body = await parseBody(c, SettingsBody)
-    const { tenantId } = c.get('access')
-    const values = { wakeWord: body.wake_word, speakReplies: body.speak_replies, postToChat: body.post_to_chat, updatedAt: new Date() }
+    const { tenantId, role } = c.get('access')
+    // Only the owner decides whether the app's log, which holds everything the mic hears, leaves the PC.
+    const shareLog = role === 'streamer' && body.share_log !== undefined ? body.share_log : (await voiceSettings(tenantId)).share_log
+    const values = { wakeWord: body.wake_word, speakReplies: body.speak_replies, postToChat: body.post_to_chat, shareLog, updatedAt: new Date() }
     await db.transaction(async (tx) => {
       await tx.insert(schema.voiceSettings).values({ tenantId, ...values }).onConflictDoUpdate({ target: schema.voiceSettings.tenantId, set: values })
       await audit(tx, 'voice.settings_changed', { actorUserId: c.get('auth').user.id, tenantId, ip: clientIp(c), details: body })

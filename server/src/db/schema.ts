@@ -421,6 +421,9 @@ export const voiceSettings = pgTable('voice_settings', {
   speakReplies: boolean('speak_replies').notNull().default(true),
   // Also post answers in Twitch chat as the bot.
   postToChat: boolean('post_to_chat').notNull().default(false),
+  // Paired apps also send their log to the server log, for troubleshooting. Owner only: the log
+  // holds everything the mic hears.
+  shareLog: boolean('share_log').notNull().default(false),
   updatedAt: ts('updated_at').notNull().defaultNow(),
 })
 

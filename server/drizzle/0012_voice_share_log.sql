@@ -1,0 +1,1 @@
+ALTER TABLE "voice_settings" ADD COLUMN "share_log" boolean DEFAULT false NOT NULL;

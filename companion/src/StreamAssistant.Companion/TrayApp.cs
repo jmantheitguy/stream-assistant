@@ -90,6 +90,8 @@ public sealed class TrayApp : ApplicationContext
             pipeline.Sent += q => { Log($"Asked: {q}"); SetTip($"Asked: {q}"); };
             pipeline.Notice += n => Balloon("Stream Assistant", n);
             client.SettingsChanged += s => _whisper?.SetHint(s.WakeWord);
+            _shareTo = client;
+            client.StateChanged += (state, _) => { if (state == ConnectionState.Connected) FlushShared(); };
             client.StateChanged += (state, detail) => OnState(state, detail);
             client.ReplyReceived += reply =>
             {
@@ -273,8 +275,27 @@ public sealed class TrayApp : ApplicationContext
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or FileNotFoundException) { }
     }
 
+    // Lines waiting for the connection when sharing the log is on; the oldest go first when full.
+    static readonly System.Collections.Concurrent.ConcurrentQueue<string> Pending = new();
+    static CompanionClient? _shareTo;
+    /// <summary>The dashboard's "Send the app's log" switch, as the server last sent it.</summary>
+    static bool Sharing => _shareTo?.Settings?.ShareLog == true;
+
+    /// <summary>Sends queued lines once the connection is up.</summary>
+    static void FlushShared()
+    {
+        if (_shareTo is not { State: ConnectionState.Connected } client) return;
+        while (Pending.TryDequeue(out var line)) _ = client.SendLogAsync(line);
+    }
+
     internal static void Log(string line)
     {
+        if (Sharing)
+        {
+            Pending.Enqueue(line);
+            while (Pending.Count > 100) Pending.TryDequeue(out _);
+            FlushShared();
+        }
         try
         {
             var path = LocalSettings.LogPath;
