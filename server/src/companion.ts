@@ -19,7 +19,7 @@ import { db, schema } from './db'
 import { log } from './log'
 import { RateLimiter, hashToken } from './security'
 import { sendChatMessage } from './twitch/api'
-import { parseNaturalCommand, runStreamCommand } from './twitch/chatbot'
+import { parseNaturalCommand, runStreamCommand, streamRequestHelp } from './twitch/chatbot'
 import * as oauth from './twitch/oauth'
 
 export const COMPANION_PATH = '/api/companion/ws'
@@ -65,7 +65,9 @@ export interface VoiceAnswer {
 export async function answerStreamer(tenantId: string, text: string): Promise<VoiceAnswer> {
   const broadcaster = await connection(tenantId, 'broadcaster')
   const command = parseNaturalCommand(text)
+  const help = command ? null : streamRequestHelp(text)
   let answer: VoiceAnswer
+  if (help) return { kind: 'error', text: help }
   if (command) {
     if (!broadcaster) return { kind: 'error', text: 'Connect your channel account on the Twitch page first.' }
     const said = await runStreamCommand({ tenantId, broadcasterId: broadcaster.twitchUserId }, { login: broadcaster.login, name: broadcaster.login, via: 'voice' }, command)

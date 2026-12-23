@@ -109,6 +109,21 @@ export function parseStreamCommand(ctx: ChatContext, text: string): StreamComman
 }
 
 const tail = /[\s.!?,]*$/
+const STRAY = '(?:[\\w\'’]+[\\s,]+){0,3}?'
+const CHANGE = '(?:change[sd]?|set|update[sd]?|switch(?:ed)?|make|rename[sd]?)'
+
+/**
+ * For a request about the title, category, or a clip that didn't parse as a command: how to
+ * say it so it works. It never goes to the AI, which could claim it made the change.
+ */
+export function streamRequestHelp(text: string): string | null {
+  const m = /\b(?:change[sd]?|set|update[sd]?|switch(?:ed)?|rename[sd]?|make|create|take|grab)\b[\s\S]*?\b(title|category|game|clip)\b/i.exec(text)
+  if (!m) return null
+  const word = m[1]!.toLowerCase()
+  if (word === 'clip') return 'I didn’t make a clip. Say “clip that” to make one.'
+  if (word === 'title') return 'I didn’t change the title. Say “change the title to”, then the new title.'
+  return 'I didn’t change the category. Say “set the category to”, then the game.'
+}
 const unquote = (s: string) => s.trim().replace(tail, '').replace(/^["“'‘](.*)["”'’]$/, '$1').trim()
 
 /**
@@ -124,9 +139,11 @@ export function parseNaturalCommand(text: string): StreamCommand | null {
     .replace(/^(?:(?:hey|okay|ok|so|um|uh|please|(?:can|could|would|will)\s+you|go\s+ahead\s+and)[\s,]+)+/i, '')
     .replace(/,\s*please[\s.!?]*$/i, '')
   if (/^(?:(?:make|create|take|grab)\s+)?(?:a\s+)?clip(?:\s+(?:that|this|it))?(?:\s+please)?[\s.!]*$/i.test(t)) return { kind: 'clip', value: '' }
-  let m = /^(?:change|set|update|make)\s+(?:the\s+)?(?:stream\s+)?title\s+to\s+([\s\S]+)$/i.exec(t)
+  // Up to three stray words before the verb ("freaking change…"), and the verb as Whisper may
+  // mishear it ("changed the title to…"), still count.
+  let m = new RegExp(`^${STRAY}${CHANGE}\\s+(?:the\\s+)?(?:stream\\s+)?title\\s+to\\s+([\\s\\S]+)$`, 'i').exec(t)
   if (m) return { kind: 'title', value: unquote(m[1]!) }
-  m = /^(?:change|set|switch|update)\s+(?:the\s+)?(?:stream\s+)?(?:category|game)\s+to\s+([\s\S]+)$/i.exec(t)
+  m = new RegExp(`^${STRAY}${CHANGE}\\s+(?:the\\s+)?(?:stream\\s+)?(?:category|game)\\s+to\\s+([\\s\\S]+)$`, 'i').exec(t)
   if (m) return { kind: 'category', value: unquote(m[1]!) }
   if (/^what(?:'s|\s+is)\s+the\s+(?:stream\s+)?title[\s?.!]*$/i.test(t)) return { kind: 'title', value: '' }
   if (/^what(?:'s|\s+is)\s+the\s+(?:stream\s+)?category[\s?.!]*$/i.test(t)) return { kind: 'category', value: '' }

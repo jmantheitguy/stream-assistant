@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm'
 import { type GenerateRequest, type GenerateResult, usage } from '../src/ai/base'
 import { PROVIDERS } from '../src/ai/registry'
 import { CLOSE_UNPAIRED, companionSocket, companionTiming, upgradeCompanion } from '../src/companion'
-import { parseNaturalCommand as parseVoiceCommand } from '../src/twitch/chatbot'
+import { parseNaturalCommand as parseVoiceCommand, streamRequestHelp } from '../src/twitch/chatbot'
 import { db, schema } from '../src/db'
 import { app } from '../src/index'
 import * as oauth from '../src/twitch/oauth'
@@ -216,8 +216,16 @@ test('voice commands are recognized in the words Whisper writes, and everything 
   expect(parseVoiceCommand('can you change the stream title to Oops, this is a test stream.')).toEqual({ kind: 'title', value: 'Oops, this is a test stream' })
   expect(parseVoiceCommand('Hey, could you please set the game to Celeste, please?')).toEqual({ kind: 'category', value: 'Celeste' })
   expect(parseVoiceCommand('can you clip that')).toEqual({ kind: 'clip', value: '' })
+  // Stray words and a misheard verb, as Whisper wrote them in a real test.
+  expect(parseVoiceCommand('freaking changed the title to Oops. This is a test stream.')).toEqual({ kind: 'title', value: 'Oops. This is a test stream' })
   // A question about changing it is still a question.
   expect(parseVoiceCommand('can you tell me why I should change the title?')).toBeNull()
+  expect(parseVoiceCommand('tell me why I should change the title to something funny')).toBeNull()
+  // A change request that still doesn't parse gets how to say it, never an AI answer.
+  expect(streamRequestHelp('please update that title thing')).toContain('change the title to')
+  expect(streamRequestHelp('make a clip of the last fight')).toContain('clip that')
+  expect(streamRequestHelp('what was the best clip today?')).toBeNull()
+  expect(streamRequestHelp('do you like the title?')).toBeNull()
   expect(parseVoiceCommand('Set the category to Just Chatting.')).toEqual({ kind: 'category', value: 'Just Chatting' })
   expect(parseVoiceCommand('switch the game to Elden Ring')).toEqual({ kind: 'category', value: 'Elden Ring' })
   expect(parseVoiceCommand("Change the stream title to 'Chill vibes'")).toEqual({ kind: 'title', value: 'Chill vibes' })
