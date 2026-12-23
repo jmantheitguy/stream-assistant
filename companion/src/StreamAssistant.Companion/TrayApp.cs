@@ -85,6 +85,8 @@ public sealed class TrayApp : ApplicationContext
             var client = _client = new CompanionClient(new Uri(_settings.ServerUrl), _settings.DeviceId!, _settings.Secret ?? "", Version);
             var pipeline = _pipeline = new VoicePipeline(_whisper, client, _speaker, () => client.Settings?.WakeWord ?? "Assistant", () => DateTimeOffset.UtcNow);
             pipeline.Woke += () => SystemSounds.Asterisk.Play();
+            // Shows whether the mic or the wake word is the problem when nothing gets asked.
+            pipeline.Heard += h => Log(h.Length == 0 ? "Heard speech, but no words" : $"Heard: \"{h}\"");
             pipeline.Sent += q => { Log($"Asked: {q}"); SetTip($"Asked: {q}"); };
             pipeline.Notice += n => Balloon("Stream Assistant", n);
             client.SettingsChanged += s => _whisper?.SetHint(s.WakeWord);

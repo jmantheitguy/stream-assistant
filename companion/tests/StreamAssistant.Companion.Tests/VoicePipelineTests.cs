@@ -39,9 +39,14 @@ public class VoicePipelineTests
     public async Task OnlySpeechAddressedToTheBotIsSent()
     {
         var p = Pipeline();
+        List<string> heard = [];
+        p.Heard += heard.Add;
         await Say(p, "This boss is so hard.");
+        await Say(p, "[BLANK_AUDIO]");
         await Say(p, "Proto, what's the best way to beat this boss?");
         Assert.Equal([("what's the best way to beat this boss?", "wake_word")], _fake.Sent);
+        // Everything heard is reported, so a missed wake word shows up in the log.
+        Assert.Equal(["This boss is so hard.", "", "Proto, what's the best way to beat this boss?"], heard);
     }
 
     [Fact]

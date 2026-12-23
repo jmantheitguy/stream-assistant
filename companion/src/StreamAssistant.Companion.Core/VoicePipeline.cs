@@ -35,6 +35,8 @@ public sealed partial class VoicePipeline(ITranscriber transcriber, ITranscriptS
 
     /// <summary>The wake word was heard on its own; the app plays a sound.</summary>
     public event Action? Woke;
+    /// <summary>What Whisper wrote down for each utterance, before any wake word check (empty when it found no words).</summary>
+    public event Action<string>? Heard;
     /// <summary>A question or command went to the server.</summary>
     public event Action<string>? Sent;
     /// <summary>Something to show the streamer, such as "Not connected".</summary>
@@ -50,6 +52,7 @@ public sealed partial class VoicePipeline(ITranscriber transcriber, ITranscriptS
     {
         if (Speaking) return;
         var text = NonSpeech().Replace(await transcriber.TranscribeAsync(samples, ct), " ").Trim();
+        Heard?.Invoke(text);
         if (text.Length == 0 || !text.Any(char.IsLetterOrDigit)) return;
 
         string question;
