@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm'
 import { type GenerateRequest, type GenerateResult, usage } from '../src/ai/base'
 import { PROVIDERS } from '../src/ai/registry'
 import { db, schema } from '../src/db'
-import { type ChatContext, type ChatEvent, ChatBots, chatBots, chatbotDeps, handleChatMessage, resetPacing } from '../src/twitch/chatbot'
+import { type ChatContext, type ChatEvent, ChatBots, chatBots, chatbotDeps, handleChatMessage, handleRaid, resetPacing } from '../src/twitch/chatbot'
 import { eventsubTiming } from '../src/twitch/eventsub'
 import { idle as discordIdle } from '../src/discord'
 import { forgetStreamInfo } from '../src/twitch/stream'
@@ -33,6 +33,9 @@ let clipStatus = 202
 let clipReadyAfter = 2 // checks; Infinity: never finishes
 let clipChecks = 0
 let discordPosts: { url: string; body: unknown }[] = []
+// Shoutouts: Twitch's answer to the shoutout card request, and the cards it was asked for.
+let shoutoutStatus = 204
+let shoutouts: { url: string; auth: string | null }[] = []
 const CATEGORIES = [{ id: '509658', name: 'Just Chatting' }, { id: '1', name: 'Celeste' }, { id: '33214', name: 'Fortnite' }]
 
 beforeEach(() => {
@@ -52,6 +55,8 @@ beforeEach(() => {
   clipReadyAfter = 2
   clipChecks = 0
   discordPosts = []
+  shoutoutStatus = 204
+  shoutouts = []
   resetPacing()
   forgetStreamInfo()
   Object.assign(chatbotDeps, { now: () => clock, random: () => 0.99, sleep: async () => undefined })
@@ -96,6 +101,14 @@ beforeEach(() => {
     if (url.startsWith('https://api.twitch.tv/helix/clips?id=')) {
       const id = url.split('id=')[1]!
       return Response.json({ data: ++clipChecks > clipReadyAfter ? [{ id, url: `https://clips.twitch.tv/${id}` }] : [] })
+    }
+    if (url === 'https://api.twitch.tv/helix/users?login=friend') return Response.json({ data: [{ id: 'f1', login: 'friend', display_name: 'Friend' }] })
+    if (url === 'https://api.twitch.tv/helix/users?login=ownerchan') return Response.json({ data: [{ id: 'b1', login: 'ownerchan', display_name: 'ownerchan' }] })
+    if (url.startsWith('https://api.twitch.tv/helix/users?login=')) return Response.json({ data: [] })
+    if (url === 'https://api.twitch.tv/helix/channels?broadcaster_id=f1') return Response.json({ data: [{ broadcaster_id: 'f1', title: 'cozy', game_name: 'Stardew Valley' }] })
+    if (url.startsWith('https://api.twitch.tv/helix/chat/shoutouts?') && init?.method === 'POST') {
+      shoutouts.push({ url, auth })
+      return shoutoutStatus === 204 ? new Response(null, { status: 204 }) : Response.json({ message: 'nope' }, { status: shoutoutStatus })
     }
     if (url === 'https://api.twitch.tv/helix/streams?user_id=b1&type=live') return Response.json({ data: live ? [{ type: 'live', ...live }] : [] })
     if (url.startsWith('https://api.twitch.tv/helix/games?name=')) {
@@ -336,6 +349,14 @@ test('turning chat on connects, subscribes as the bot, and replies to live messa
 
     twitch.notify(twitch.open()[0]!.ws, msg('@mybot are you live?'))
     await until(() => sent.length === 1)
+
+    // Raids are followed only once raid shoutouts are on, on the same connection.
+    const on = (await s.getJson(s.path('/chat'))).settings
+    expect([on.shoutouts_enabled, on.auto_shoutout_raids]).toEqual([false, false])
+    await s.send('PUT', s.path('/chat'), { ...on, shoutouts_enabled: true, auto_shoutout_raids: true })
+    expect(subscriptions.slice(1)).toEqual([
+      { auth: 'Bearer bot-token', body: { type: 'channel.raid', version: '1', condition: { to_broadcaster_user_id: 'b1' }, transport: { method: 'websocket', session_id: 'session-1' } } },
+    ])
 
     // Turning it off closes the connection.
     await s.send('PUT', s.path('/chat'), { ...settings, enabled: false })
@@ -627,4 +648,80 @@ test("a finished clip is also posted to the channel's Discord", async () => {
   await handle(ctx, msg('@mybot clip', 'modsam', mod))
   await discordIdle()
   expect(discordPosts).toHaveLength(1)
+})
+
+/** Turns shoutouts (and optionally raid shoutouts) on, as the dashboard does. */
+async function shoutoutsOn(s: Client, raids = false) {
+  const settings = (await s.getJson(s.path('/chat'))).settings
+  expect((await s.send('PUT', s.path('/chat'), { ...settings, shoutouts_enabled: true, auto_shoutout_raids: raids })).status).toBe(200)
+}
+const withShoutoutScope = (tenantId: string) =>
+  db
+    .update(schema.twitchConnections)
+    .set({ scopes: [...oauth.REQUIRED_SCOPES.broadcaster, oauth.SHOUTOUT_SCOPE] })
+    .where(and(eq(schema.twitchConnections.tenantId, tenantId), eq(schema.twitchConnections.kind, 'broadcaster')))
+
+test('shoutouts are off until turned on; then mods shout out a channel, with Twitch’s card when it allows one', async () => {
+  const { s, ctx } = await liveChannel()
+  // Off by default: the command is answered, but nothing reaches Twitch.
+  expect(await handle(ctx, msg('@mybot so @friend', 'modsam', mod))).toBe('stream_command')
+  expect(sent.at(-1)!.message).toContain('Shoutouts are turned off')
+  expect(shoutouts).toEqual([])
+
+  await shoutoutsOn(s)
+  // An older channel connection without the shoutout permission: chat only, and says why.
+  expect((await s.getJson(s.path('/chat'))).can_shoutout).toBe(false)
+  await handle(ctx, msg('@mybot shoutout @Friend', 'modsam', mod))
+  expect(sent.at(-1)!.message).toBe('Go check out Friend at https://twitch.tv/friend! They were last streaming Stardew Valley. (For Twitch’s shoutout card too, the streamer needs to reconnect their channel account.)')
+  expect(shoutouts).toEqual([])
+
+  await withShoutoutScope(s.tenantId)
+  expect((await s.getJson(s.path('/chat'))).can_shoutout).toBe(true)
+  await handle(ctx, msg('@mybot give a shoutout to friend', 'modsam', mod))
+  expect(shoutouts).toEqual([{ url: 'https://api.twitch.tv/helix/chat/shoutouts?from_broadcaster_id=b1&to_broadcaster_id=f1&moderator_id=b1', auth: 'Bearer broadcaster-token' }])
+  expect(sent.at(-1)).toMatchObject({ sender_id: 'bot1', message: 'Go check out Friend at https://twitch.tv/friend! They were last streaming Stardew Valley.', reply_parent_message_id: expect.any(String) })
+  // Twitch's cooldowns and offline streams leave the chat message, saying so.
+  shoutoutStatus = 429
+  await handle(ctx, msg('@mybot so friend', 'modsam', mod))
+  expect(sent.at(-1)!.message).toEndWith('(Twitch’s shoutout card is cooling down, so this one is chat only.)')
+  shoutoutStatus = 400
+  await handle(ctx, msg('@mybot so friend', 'modsam', mod))
+  expect(sent.at(-1)!.message).toEndWith('(Twitch’s shoutout card only works while the stream is live.)')
+  // Channels that don't exist, and this channel itself, get no shoutout.
+  await handle(ctx, msg('@mybot so nobody_here', 'modsam', mod))
+  expect(sent.at(-1)!.message).toBe('No Twitch channel is named nobody_here.')
+  await handle(ctx, msg('@mybot so ownerchan', 'modsam', mod))
+  expect(sent.at(-1)!.message).toBe('That’s this channel.')
+  // A viewer's "shoutout" is just a mention, and never reaches Twitch.
+  const cards = shoutouts.length
+  expect(await handle(ctx, msg('@mybot so friend', 'viewer1'))).toBe('queued')
+  expect(shoutouts).toHaveLength(cards)
+  expect(prompts).toHaveLength(1)
+
+  const logged = await db.select({ action: schema.auditLogs.action, details: schema.auditLogs.details }).from(schema.auditLogs).where(eq(schema.auditLogs.tenantId, s.tenantId))
+  expect(logged.filter((a) => a.action === 'stream.shoutout').map((a) => a.details)).toEqual([
+    { to: 'friend', twitch_card: false, by: 'modsam', via: 'chat' },
+    { to: 'friend', twitch_card: true, by: 'modsam', via: 'chat' },
+    { to: 'friend', twitch_card: false, by: 'modsam', via: 'chat' },
+    { to: 'friend', twitch_card: false, by: 'modsam', via: 'chat' },
+  ])
+})
+
+test('raiders are shouted out only when shoutouts and raid shoutouts are both on', async () => {
+  const { s, ctx } = await liveChannel()
+  await withShoutoutScope(s.tenantId)
+  const raid = { from_broadcaster_user_id: 'f1', from_broadcaster_user_login: 'friend', from_broadcaster_user_name: 'Friend', viewers: 12 }
+  expect(await handleRaid(ctx, raid, new Date(clock))).toBe('off')
+  await shoutoutsOn(s)
+  expect(await handleRaid(ctx, raid, new Date(clock))).toBe('off')
+  expect([sent, shoutouts]).toEqual([[], []])
+
+  await shoutoutsOn(s, true)
+  expect(await handleRaid(ctx, raid, new Date(clock))).toBe('shouted')
+  expect(shoutouts).toHaveLength(1)
+  // Not threaded: there is no message to reply to.
+  expect(sent).toEqual([{ broadcaster_id: 'b1', sender_id: 'bot1', message: 'Thanks for the raid with 12 viewers! Go check out Friend at https://twitch.tv/friend! They were last streaming Stardew Valley.' }])
+  // A raid delivered late, such as after a reconnect, is left alone.
+  expect(await handleRaid(ctx, raid, new Date(clock - 45_000))).toBe('stale')
+  expect(sent).toHaveLength(1)
 })

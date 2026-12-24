@@ -112,6 +112,8 @@ export interface ChatSettings {
   enabled: boolean
   reply_to_mentions: boolean
   reply_to_shared_chat: boolean
+  shoutouts_enabled: boolean
+  auto_shoutout_raids: boolean
   random_reply_pct: number
   cooldown_seconds: number
   user_cooldown_seconds: number
@@ -122,7 +124,7 @@ export interface ChatSettings {
 /** Twitch audiences, narrowest first. Each includes the narrower ones. */
 export const LEVELS = ['broadcaster', 'moderator', 'vip', 'subscriber', 'everyone'] as const
 export type Level = (typeof LEVELS)[number]
-export const COMMANDS = ['replies', 'title', 'category', 'clip'] as const
+export const COMMANDS = ['replies', 'title', 'category', 'clip', 'shoutout'] as const
 export type Command = (typeof COMMANDS)[number]
 export interface ChatRule {
   level: Level
@@ -171,6 +173,8 @@ export interface ChatStatus {
   roles: { id: string; name: string }[]
   stream: StreamInfo | null
   can_edit_stream: boolean
+  /** Whether the channel account allows Twitch's shoutout card. */
+  can_shoutout: boolean
 }
 
 export interface ChatLine {

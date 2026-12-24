@@ -62,6 +62,33 @@ export async function updateChannel(token: string, broadcasterId: string, change
   await helix(`/channels?broadcaster_id=${encodeURIComponent(broadcasterId)}`, token, change, 'PATCH')
 }
 
+/** A channel by its login, with what it last streamed, or null when there is no such channel. */
+export async function findChannel(token: string, login: string): Promise<{ id: string; login: string; name: string; game: string } | null> {
+  const user = (await helix(`/users?login=${encodeURIComponent(login)}`, token)).data?.[0]
+  if (!user) return null
+  const channel = (await helix(`/channels?broadcaster_id=${encodeURIComponent(user.id)}`, token)).data?.[0]
+  return { id: String(user.id), login: String(user.login), name: String(user.display_name || user.login), game: String(channel?.game_name ?? '') }
+}
+
+/**
+ * Twitch's own shoutout, the card viewers can follow from. The broadcaster must be live, and
+ * Twitch allows one every 2 minutes and the same channel once an hour. Needs moderator:manage:shoutouts.
+ */
+export async function sendShoutout(token: string, broadcasterId: string, toId: string): Promise<void> {
+  const q = new URLSearchParams({ from_broadcaster_id: broadcasterId, to_broadcaster_id: toId, moderator_id: broadcasterId })
+  await helix(`/chat/shoutouts?${q}`, token, undefined, 'POST')
+}
+
+/** Raids into this channel. Needs no permission, so the bot's token can subscribe. */
+export async function subscribeToRaids(token: string, sessionId: string, broadcasterId: string): Promise<void> {
+  await helix('/eventsub/subscriptions', token, {
+    type: 'channel.raid',
+    version: '1',
+    condition: { to_broadcaster_user_id: broadcasterId },
+    transport: { method: 'websocket', session_id: sessionId },
+  })
+}
+
 /** Subscribes a WebSocket session to the bot's view of one channel's chat. */
 export async function subscribeToChat(token: string, sessionId: string, broadcasterId: string, botId: string): Promise<void> {
   await helix('/eventsub/subscriptions', token, {

@@ -27,7 +27,9 @@ async function start(s: Client, kind: oauth.Kind): Promise<string> {
   const r = await s.send('POST', s.path(`/twitch/${kind}/connect`))
   expect(r.status).toBe(200)
   const query = new URL(((await r.json()) as { authorize_url: string }).authorize_url).searchParams
-  expect(query.get('scope')).toBe(oauth.REQUIRED_SCOPES[kind].join(' '))
+  // The channel account is also asked for shoutouts, which connections without it can skip.
+  const asked = kind === 'broadcaster' ? [...oauth.REQUIRED_SCOPES.broadcaster, oauth.SHOUTOUT_SCOPE] : oauth.REQUIRED_SCOPES.bot
+  expect(query.get('scope')).toBe(asked.join(' '))
   expect(query.get('force_verify')).toBe('true')
   return query.get('state')!
 }

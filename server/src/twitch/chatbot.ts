@@ -10,7 +10,7 @@ import { replyToChat } from '../ai/conversation'
 import { db, schema } from '../db'
 import { announceClip } from '../discord'
 import { log } from '../log'
-import { HelixError, createClip, findCategory, getClip, getStreamInfo, sendChatMessage, subscribeToChat, updateChannel } from './api'
+import { HelixError, createClip, findCategory, findChannel, getClip, getStreamInfo, sendChatMessage, sendShoutout, subscribeToChat, subscribeToRaids, updateChannel } from './api'
 import { EVENTSUB_URL, EventSubSocket, type Metadata, type SocketState } from './eventsub'
 import * as oauth from './oauth'
 import { type ChatRule, type Command, type RolePeople, allowedBy, ruleFor } from '../permissions'
@@ -91,9 +91,13 @@ export const CLIP_POLL = { everyMs: 2_000, tries: 8 }
 const lastClipAt = new Map<string, number>()
 
 export interface StreamCommand {
-  kind: 'title' | 'category' | 'clip'
-  value: string // empty: report the current one (ignored for clips)
+  kind: 'title' | 'category' | 'clip' | 'shoutout'
+  value: string // empty: report the current one (ignored for clips); for shoutouts, the channel
 }
+
+/** A Twitch login as people type or say it: "@name", "name!". */
+const channelName = (s: string) => s.trim().replace(/^@/, '').replace(/[\s.!?,]+$/, '').toLowerCase()
+const LOGIN = /^[a-z0-9_]{2,25}$/
 
 /**
  * "@bot title New title", "@bot category Just Chatting" (or "game"), "@bot clip", or the same in
@@ -102,9 +106,10 @@ export interface StreamCommand {
 export function parseStreamCommand(ctx: ChatContext, text: string): StreamCommand | null {
   const m = /^@(\w+)[,:]?\s+([\s\S]*)$/i.exec(text.trim())
   if (!m || m[1]!.toLowerCase() !== ctx.botLogin.toLowerCase()) return null
-  const short = /^(title|category|game|clip)\b[,:!.]?\s*([\s\S]*)$/i.exec(m[2]!)
+  const short = /^(title|category|game|clip|shoutout|shout-out|so)\b[,:!.]?\s*([\s\S]*)$/i.exec(m[2]!)
   if (!short) return parseNaturalCommand(m[2]!)
   const word = short[1]!.toLowerCase()
+  if (word === 'shoutout' || word === 'shout-out' || word === 'so') return { kind: 'shoutout', value: channelName(short[2]!) }
   return { kind: word === 'title' || word === 'clip' ? word : 'category', value: short[2]!.trim() }
 }
 
@@ -117,6 +122,7 @@ const CHANGE = '(?:change[sd]?|set|update[sd]?|switch(?:ed)?|make|rename[sd]?)'
  * say it so it works. It never goes to the AI, which could claim it made the change.
  */
 export function streamRequestHelp(text: string): string | null {
+  if (/\b(?:give|send)\b[\s\S]*?\bshout[\s-]?out\b/i.test(text)) return 'I didn’t send a shoutout. Say “shoutout”, then the channel’s name.'
   const m = /\b(?:change[sd]?|set|update[sd]?|switch(?:ed)?|rename[sd]?|make|create|take|grab)\b[\s\S]*?\b(title|category|game|clip)\b/i.exec(text)
   if (!m) return null
   const word = m[1]!.toLowerCase()
@@ -147,6 +153,10 @@ export function parseNaturalCommand(text: string): StreamCommand | null {
   if (m) return { kind: 'category', value: unquote(m[1]!) }
   if (/^what(?:'s|\s+is)\s+the\s+(?:stream\s+)?title[\s?.!]*$/i.test(t)) return { kind: 'title', value: '' }
   if (/^what(?:'s|\s+is)\s+the\s+(?:stream\s+)?category[\s?.!]*$/i.test(t)) return { kind: 'category', value: '' }
+  // "shout out @name", "give a shoutout to name", "give name a shoutout".
+  m = new RegExp(`^${STRAY}(?:(?:give|send|do)\\s+(?:a\\s+)?)?shout[\\s-]?out(?:\\s+to)?\\s+(@?[\\w]+)${tail.source}`, 'i').exec(t)
+  m ??= /^give\s+(@?\w+)\s+a\s+shout[\s-]?out[\s.!]*$/i.exec(t)
+  if (m && LOGIN.test(channelName(m[1]!))) return { kind: 'shoutout', value: channelName(m[1]!) }
   return null
 }
 
@@ -154,7 +164,7 @@ export function parseNaturalCommand(text: string): StreamCommand | null {
 export interface Requester {
   login: string
   name: string
-  via: 'chat' | 'voice'
+  via: 'chat' | 'voice' | 'raid'
 }
 
 /** Makes a clip and waits until Twitch confirms it exists. */
@@ -192,6 +202,50 @@ async function makeClip(ctx: Pick<ChatContext, 'tenantId' | 'broadcasterId'>, by
   return 'Twitch started the clip but didn’t finish it. Try again in a moment.'
 }
 
+/**
+ * Says where to find a channel in chat, and adds Twitch's own shoutout card when it can. The
+ * chat message goes out even when Twitch refuses the card (offline, or its cooldowns).
+ */
+async function shoutout(ctx: Pick<ChatContext, 'tenantId' | 'broadcasterId'>, by: Requester, login: string): Promise<string> {
+  const [settings] = await db.select({ on: schema.chatSettings.shoutoutsEnabled }).from(schema.chatSettings).where(eq(schema.chatSettings.tenantId, ctx.tenantId))
+  if (!settings?.on) return 'Shoutouts are turned off. The streamer can turn them on from the Twitch page on the dashboard.'
+  if (!LOGIN.test(login)) return 'Say “shoutout”, then the channel’s name.'
+  const token = await oauth.getAccessToken(ctx.tenantId, 'broadcaster')
+  const target = await findChannel(token, login)
+  if (!target) return `No Twitch channel is named ${login}.`
+  if (target.id === ctx.broadcasterId) return 'That’s this channel.'
+  const c = schema.twitchConnections
+  const [conn] = await db.select({ scopes: c.scopes }).from(c).where(and(eq(c.tenantId, ctx.tenantId), eq(c.kind, 'broadcaster')))
+  let card = true
+  let note = ''
+  if (!conn?.scopes.includes(oauth.SHOUTOUT_SCOPE)) {
+    card = false
+    note = ' (For Twitch’s shoutout card too, the streamer needs to reconnect their channel account.)'
+  } else {
+    try {
+      await sendShoutout(token, ctx.broadcasterId, target.id)
+    } catch (err) {
+      if (!(err instanceof HelixError) || err.status >= 500) throw err
+      card = false
+      // Twitch: 400 when the stream is offline, 429 for its 2-minute and 1-hour cooldowns.
+      note =
+        err.status === 429
+          ? ' (Twitch’s shoutout card is cooling down, so this one is chat only.)'
+          : err.status === 400
+            ? ' (Twitch’s shoutout card only works while the stream is live.)'
+            : ' (Twitch didn’t allow its shoutout card for that channel.)'
+    }
+  }
+  await db.insert(schema.auditLogs).values({
+    action: 'stream.shoutout',
+    actorUserId: null,
+    tenantId: ctx.tenantId,
+    details: { to: target.login, twitch_card: card, by: by.login, via: by.via },
+  })
+  const game = target.game ? ` They were last streaming ${target.game}.` : ''
+  return `Go check out ${target.name} at https://twitch.tv/${target.login}!${game}${note}`
+}
+
 /** Twitch usernames and linked Twitch accounts of each custom role used by a rule. */
 async function rolePeople(tenantId: string, roleIds: string[]): Promise<RolePeople> {
   const people: RolePeople = new Map()
@@ -226,6 +280,7 @@ const RECONNECT = 'I can’t change the stream yet. The streamer needs to reconn
 export async function runStreamCommand(ctx: Pick<ChatContext, 'tenantId' | 'broadcasterId'>, by: Requester, cmd: StreamCommand): Promise<string> {
   try {
     if (cmd.kind === 'clip') return await makeClip(ctx, by)
+    if (cmd.kind === 'shoutout') return await shoutout(ctx, by, cmd.value)
     const token = await oauth.getAccessToken(ctx.tenantId, 'broadcaster')
     if (!cmd.value) {
       const info = await getStreamInfo(token, ctx.broadcasterId)
@@ -263,13 +318,37 @@ export async function runStreamCommand(ctx: Pick<ChatContext, 'tenantId' | 'broa
 
 async function answerStreamCommand(ctx: ChatContext, e: ChatEvent, cmd: StreamCommand) {
   const text = await runStreamCommand(ctx, { login: e.chatter_user_login, name: e.chatter_user_name, via: 'chat' }, cmd)
+  await postBotMessage(ctx, text, e.message_id)
+}
+
+/** The parts of a channel.raid event the bot uses. */
+export interface RaidEvent {
+  from_broadcaster_user_id: string
+  from_broadcaster_user_login: string
+  from_broadcaster_user_name: string
+  viewers: number
+}
+
+/** Shouts out a raider, when the streamer turned on shoutouts and raid shoutouts. */
+export async function handleRaid(ctx: ChatContext, e: RaidEvent, sentAt: Date): Promise<'off' | 'stale' | 'shouted'> {
+  const [settings] = await db.select().from(schema.chatSettings).where(eq(schema.chatSettings.tenantId, ctx.tenantId))
+  if (!settings?.shoutoutsEnabled || !settings.autoShoutoutRaids) return 'off'
+  if (chatbotDeps.now() - sentAt.getTime() > STALE_MS) return 'stale'
+  const by: Requester = { login: e.from_broadcaster_user_login, name: e.from_broadcaster_user_name, via: 'raid' }
+  const text = await runStreamCommand(ctx, by, { kind: 'shoutout', value: e.from_broadcaster_user_login })
+  await postBotMessage(ctx, `Thanks for the raid with ${e.viewers} ${e.viewers === 1 ? 'viewer' : 'viewers'}! ${text}`)
+  return 'shouted'
+}
+
+/** Posts as the bot and keeps it in the recent messages, marked when Twitch drops it. */
+export async function postBotMessage(ctx: Pick<ChatContext, 'tenantId' | 'broadcasterId' | 'botId' | 'botLogin'>, text: string, replyTo?: string) {
   const [row] = await db
     .insert(schema.chatMessages)
     .values({ tenantId: ctx.tenantId, source: 'assistant', authorName: ctx.botLogin, content: text })
     .returning({ id: schema.chatMessages.id })
   const m = schema.chatMessages
   try {
-    const result = await sendChatMessage(await oauth.getAccessToken(ctx.tenantId, 'bot'), ctx.broadcasterId, ctx.botId, text, e.message_id)
+    const result = await sendChatMessage(await oauth.getAccessToken(ctx.tenantId, 'bot'), ctx.broadcasterId, ctx.botId, text, replyTo)
     if (result.sent) await db.update(m).set({ externalId: result.messageId }).where(eq(m.id, row!.id))
     else await db.update(m).set({ deliveryError: result.reason }).where(eq(m.id, row!.id))
   } catch (err) {
@@ -386,6 +465,9 @@ interface Running {
   ctx: ChatContext
   socket: EventSubSocket
   status: BotStatus
+  /** The current EventSub session, and the one raids were subscribed on. */
+  sessionId: string | null
+  raidSession: string | null
 }
 
 /** Keeps one EventSub connection per channel that has chat replies turned on. */
@@ -430,15 +512,25 @@ export class ChatBots {
   }
 
   private start(ctx: ChatContext) {
-    const entry: Running = { ctx, status: { state: 'connecting', detail: null, since: new Date().toISOString() }, socket: null! }
+    const entry: Running = { ctx, status: { state: 'connecting', detail: null, since: new Date().toISOString() }, socket: null!, sessionId: null, raidSession: null }
     entry.socket = new EventSubSocket(
       {
-        onWelcome: async (sessionId) => subscribeToChat(await oauth.getAccessToken(ctx.tenantId, 'bot'), sessionId, ctx.broadcasterId, ctx.botId),
+        onWelcome: async (sessionId) => {
+          entry.sessionId = sessionId
+          await subscribeToChat(await oauth.getAccessToken(ctx.tenantId, 'bot'), sessionId, ctx.broadcasterId, ctx.botId)
+          await this.followRaids(entry)
+        },
         onState: (state, detail) => {
           entry.status = { state, detail: detail ?? null, since: new Date().toISOString() }
           log.info(`Chat bot ${state}`, { tenant_id: ctx.tenantId, event: `chat.${state}`, detail })
         },
         onNotification: (meta: Metadata, payload) => {
+          if (meta.subscription_type === 'channel.raid') {
+            handleRaid(ctx, payload.event as RaidEvent, new Date(meta.message_timestamp)).catch((err) =>
+              log.error('Raid handling failed', { tenant_id: ctx.tenantId, event: 'chat.raid_failed', exc: err }),
+            )
+            return
+          }
           if (meta.subscription_type !== 'channel.chat.message') return
           handleChatMessage(ctx, payload.event as ChatEvent, new Date(meta.message_timestamp)).catch((err) =>
             log.error('Chat message handling failed', { tenant_id: ctx.tenantId, event: 'chat.handle_failed', exc: err }),
@@ -449,6 +541,26 @@ export class ChatBots {
     )
     this.running.set(ctx.tenantId, entry)
     entry.socket.start()
+  }
+
+  /** Subscribes to raids once raid shoutouts are on. A failure leaves chat working. */
+  private async followRaids(entry: Running) {
+    const sessionId = entry.sessionId
+    if (!sessionId || entry.raidSession === sessionId) return
+    const [settings] = await db.select().from(schema.chatSettings).where(eq(schema.chatSettings.tenantId, entry.ctx.tenantId))
+    if (!settings?.shoutoutsEnabled || !settings.autoShoutoutRaids) return
+    try {
+      await subscribeToRaids(await oauth.getAccessToken(entry.ctx.tenantId, 'bot'), sessionId, entry.ctx.broadcasterId)
+      entry.raidSession = sessionId
+    } catch (err) {
+      log.warn('Could not follow raids', { tenant_id: entry.ctx.tenantId, event: 'chat.raid_subscribe_failed', exc: err })
+    }
+  }
+
+  /** After the settings change: starts following raids if raid shoutouts were just turned on. */
+  async settingsChanged(tenantId: string) {
+    const entry = this.running.get(tenantId)
+    if (entry) await this.followRaids(entry)
   }
 
   stop(tenantId: string) {

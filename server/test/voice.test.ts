@@ -338,6 +338,13 @@ test('voice commands are recognized in the words Whisper writes, and everything 
   expect(streamRequestHelp('make a clip of the last fight')).toContain('clip that')
   expect(streamRequestHelp('what was the best clip today?')).toBeNull()
   expect(streamRequestHelp('do you like the title?')).toBeNull()
+  // Shoutouts, out loud: one channel name, with or without "give a" and "to".
+  expect(parseVoiceCommand('Shout out Synthe_VT!')).toEqual({ kind: 'shoutout', value: 'synthe_vt' })
+  expect(parseVoiceCommand('can you give a shoutout to @Friend, please')).toEqual({ kind: 'shoutout', value: 'friend' })
+  expect(parseVoiceCommand('give friend a shout-out')).toEqual({ kind: 'shoutout', value: 'friend' })
+  expect(parseVoiceCommand('shout out to my mom')).toBeNull()
+  expect(streamRequestHelp('give a big shout out to everyone in chat')).toContain('I didn’t send a shoutout')
+  expect(streamRequestHelp('do you think I should shout out more people?')).toBeNull()
   expect(parseVoiceCommand('Set the category to Just Chatting.')).toEqual({ kind: 'category', value: 'Just Chatting' })
   expect(parseVoiceCommand('switch the game to Elden Ring')).toEqual({ kind: 'category', value: 'Elden Ring' })
   expect(parseVoiceCommand("Change the stream title to 'Chill vibes'")).toEqual({ kind: 'title', value: 'Chill vibes' })

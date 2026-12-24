@@ -23,6 +23,8 @@ const SettingsBody = z.object({
   enabled: z.boolean(),
   reply_to_mentions: z.boolean(),
   reply_to_shared_chat: z.boolean().optional(),
+  shoutouts_enabled: z.boolean().optional(),
+  auto_shoutout_raids: z.boolean().optional(),
   random_reply_pct: z.number().int().min(0).max(50),
   cooldown_seconds: z.number().int().min(5).max(3600),
   user_cooldown_seconds: z.number().int().min(0).max(3600),
@@ -64,6 +66,8 @@ async function status(tenantId: string) {
       enabled: settings!.enabled,
       reply_to_mentions: settings!.replyToMentions,
       reply_to_shared_chat: settings!.replyToSharedChat,
+      shoutouts_enabled: settings!.shoutoutsEnabled,
+      auto_shoutout_raids: settings!.autoShoutoutRaids,
       random_reply_pct: settings!.randomReplyPct,
       cooldown_seconds: settings!.cooldownSeconds,
       user_cooldown_seconds: settings!.userCooldownSeconds,
@@ -74,6 +78,8 @@ async function status(tenantId: string) {
     stream: state === 'unavailable' || state === 'needs_accounts' ? null : await streamInfo(tenantId),
     // The channel account needs extra permissions for the title, category, and clip commands.
     can_edit_stream: !!broadcaster && !broadcaster.invalidReason && oauth.STREAM_COMMAND_SCOPES.every((x) => broadcaster.scopes.includes(x)),
+    // Twitch's shoutout card needs one more permission, asked for only when connecting.
+    can_shoutout: !!broadcaster && !broadcaster.invalidReason && broadcaster.scopes.includes(oauth.SHOUTOUT_SCOPE),
   }
 }
 
@@ -100,6 +106,8 @@ export const chatRoutes = new Hono<AppEnv>()
           enabled: body.enabled,
           replyToMentions: body.reply_to_mentions,
           ...(body.reply_to_shared_chat !== undefined && { replyToSharedChat: body.reply_to_shared_chat }),
+          ...(body.shoutouts_enabled !== undefined && { shoutoutsEnabled: body.shoutouts_enabled }),
+          ...(body.auto_shoutout_raids !== undefined && { autoShoutoutRaids: body.auto_shoutout_raids }),
           randomReplyPct: body.random_reply_pct,
           cooldownSeconds: body.cooldown_seconds,
           userCooldownSeconds: body.user_cooldown_seconds,
@@ -114,6 +122,7 @@ export const chatRoutes = new Hono<AppEnv>()
       await audit(tx, action, { actorUserId: c.get('auth').user.id, tenantId, ip: clientIp(c) })
     })
     await chatBots.sync()
+    await chatBots.settingsChanged(tenantId)
     return c.json(await status(tenantId))
   })
 

@@ -24,6 +24,10 @@ export const REQUIRED_SCOPES: Record<Kind, string[]> = {
   broadcaster: ['channel:bot', ...STREAM_COMMAND_SCOPES],
   bot: ['user:read:chat', 'user:write:chat', 'user:bot'],
 }
+// Asked for when connecting, but not required: only Twitch's shoutout card needs it, so older
+// connections keep working and are only asked to reconnect once shoutouts are turned on.
+export const SHOUTOUT_SCOPE = 'moderator:manage:shoutouts'
+const REQUESTED_SCOPES: Record<Kind, string[]> = { broadcaster: [...REQUIRED_SCOPES.broadcaster, SHOUTOUT_SCOPE], bot: REQUIRED_SCOPES.bot }
 
 // Refresh this long before Twitch's stated expiry, to absorb clock skew and slow requests.
 const REFRESH_MARGIN_MS = 5 * 60 * 1000
@@ -46,7 +50,7 @@ export function authorizeUrl(kind: Kind, state: string): string {
     response_type: 'code',
     client_id: clientId,
     redirect_uri: redirectUri(),
-    scope: REQUIRED_SCOPES[kind].join(' '),
+    scope: REQUESTED_SCOPES[kind].join(' '),
     state,
     // Always show Twitch's account screen, so the streamer can pick the bot account
     // instead of silently reusing whichever account their browser is signed in to.

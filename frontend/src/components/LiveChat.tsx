@@ -184,6 +184,8 @@ export function ChatSettingsCard() {
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [mentions, setMentions] = useState(true)
   const [sharedChat, setSharedChat] = useState(false)
+  const [shoutouts, setShoutouts] = useState(false)
+  const [raids, setRaids] = useState(false)
   const [access, setAccess] = useState<ChatAccess | null>(null)
   const [result, setResult] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -193,6 +195,8 @@ export function ChatSettingsCard() {
       setStatus(s)
       setMentions(s.settings.reply_to_mentions)
       setSharedChat(s.settings.reply_to_shared_chat)
+      setShoutouts(s.settings.shoutouts_enabled)
+      setRaids(s.settings.auto_shoutout_raids)
       setAccess(s.settings.access)
     })
   }, [path])
@@ -203,7 +207,7 @@ export function ChatSettingsCard() {
     setBusy(true)
     setResult(null)
     try {
-      const next = await api<ChatStatus>('PUT', path('/chat'), { ...toSettings(new FormData(e.currentTarget), status.settings), reply_to_mentions: mentions, reply_to_shared_chat: sharedChat, access })
+      const next = await api<ChatStatus>('PUT', path('/chat'), { ...toSettings(new FormData(e.currentTarget), status.settings), reply_to_mentions: mentions, reply_to_shared_chat: sharedChat, shoutouts_enabled: shoutouts, auto_shoutout_raids: raids, access })
       setStatus(next)
       setAccess(next.settings.access)
       setResult({ tone: 'success', text: 'Saved. Changes apply to the next message.' })
@@ -234,11 +238,30 @@ export function ChatSettingsCard() {
               <div>
                 <p className="text-[13px] font-medium">Answer collab viewers in Shared Chat</p>
                 <p className="mt-0.5 text-xs text-muted">
-                  During a Twitch Shared Chat, also reply to people chatting from your partners’ channels. They can’t use clip, title, or category commands either way.
+                  During a Twitch Shared Chat, also reply to people chatting from your partners’ channels. They can’t use clip, title, category, or shoutout commands either way.
                 </p>
               </div>
               <Switch label="Answer collab viewers in Shared Chat" checked={sharedChat} onChange={setSharedChat} disabled={!canEdit} />
             </div>
+            <div className="flex items-start justify-between gap-6">
+              <div>
+                <p className="text-[13px] font-medium">Shoutouts</p>
+                <p className="mt-0.5 text-xs text-muted">
+                  Let people you allow below write @{status.bot_login ?? 'yourbot'} shoutout @name. The bot posts where to find that channel and what they last streamed, and shows Twitch’s shoutout card while you’re live.
+                </p>
+              </div>
+              <Switch label="Shoutouts" checked={shoutouts} onChange={setShoutouts} disabled={!canEdit} />
+            </div>
+            <div className="flex items-start justify-between gap-6">
+              <div>
+                <p className={`text-[13px] font-medium ${shoutouts ? '' : 'text-muted'}`}>Shout out raiders</p>
+                <p className="mt-0.5 text-xs text-muted">When someone raids you, thank them and shout them out automatically. Needs shoutouts on.</p>
+              </div>
+              <Switch label="Shout out raiders" checked={shoutouts && raids} onChange={setRaids} disabled={!canEdit || !shoutouts} />
+            </div>
+            {shoutouts && status.channel_login && !status.can_shoutout && (
+              <Notice tone="warn">Reconnect your channel account above to show Twitch’s shoutout card. Until then, shoutouts are a chat message only.</Notice>
+            )}
             <div className="grid gap-4 sm:grid-cols-3">
               <TextField
                 label="Join in on other messages"
@@ -312,6 +335,7 @@ const COMMAND_INFO: Record<Command, { name: string; example: (bot: string) => st
   title: { name: 'Change the title', example: (bot) => `@${bot} title Road to 100 followers` },
   category: { name: 'Change the category', example: (bot) => `@${bot} category Just Chatting` },
   clip: { name: 'Make a clip', example: (bot) => `@${bot} clip` },
+  shoutout: { name: 'Shout out a channel', example: (bot) => `@${bot} shoutout @friend` },
 }
 
 const selectClass =

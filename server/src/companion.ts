@@ -94,7 +94,8 @@ export async function answerStreamer(tenantId: string, text: string): Promise<Vo
     }
     answer = { kind: 'answer', text: outcome.reply }
   }
-  if ((await voiceSettings(tenantId)).post_to_chat) await postToChat(tenantId, answer.text)
+  // A shoutout is for chat, so it goes there whatever the voice settings say.
+  if (command?.kind === 'shoutout' || (await voiceSettings(tenantId)).post_to_chat) await postToChat(tenantId, answer.text)
   return answer
 }
 

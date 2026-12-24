@@ -198,6 +198,10 @@ export const chatSettings = pgTable('chat_settings', {
   // In a Twitch Shared Chat (collab), also answer viewers chatting from partner channels.
   // They never get stream commands: their badges belong to another channel.
   replyToSharedChat: boolean('reply_to_shared_chat').notNull().default(false),
+  // "@bot shoutout @name" sends Twitch's shoutout and a chat message. Off until the streamer turns it on.
+  shoutoutsEnabled: boolean('shoutouts_enabled').notNull().default(false),
+  // Shout out each raider automatically. Needs shoutouts on too.
+  autoShoutoutRaids: boolean('auto_shoutout_raids').notNull().default(false),
   // Chance, in percent, of joining in on any other message.
   randomReplyPct: integer('random_reply_pct').notNull().default(5),
   // Minimum gap between unprompted replies, and between replies to the same chatter.

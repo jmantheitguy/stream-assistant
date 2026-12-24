@@ -26,7 +26,7 @@ export const PRESETS = {
 export const roleFor = (permissions: Permission[]) => (permissions.length ? 'manager' : 'moderator')
 
 /** Things people in chat can make the bot do. "replies" is talking with it at all. */
-export const COMMANDS = ['replies', 'title', 'category', 'clip'] as const
+export const COMMANDS = ['replies', 'title', 'category', 'clip', 'shoutout'] as const
 export type Command = (typeof COMMANDS)[number]
 
 /** Twitch audiences, from narrowest to widest. Each includes the narrower ones. */
@@ -55,6 +55,7 @@ export const DEFAULT_CHAT_ACCESS: ChatAccess = {
     title: { group: 'stream', rule: rule('moderator') },
     category: { group: 'stream', rule: rule('moderator') },
     clip: { group: 'stream', rule: rule('moderator') },
+    shoutout: { group: 'stream', rule: rule('moderator') },
   },
 }
 
