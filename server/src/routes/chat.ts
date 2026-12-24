@@ -22,6 +22,7 @@ const login = z
 const SettingsBody = z.object({
   enabled: z.boolean(),
   reply_to_mentions: z.boolean(),
+  reply_to_shared_chat: z.boolean().optional(),
   random_reply_pct: z.number().int().min(0).max(50),
   cooldown_seconds: z.number().int().min(5).max(3600),
   user_cooldown_seconds: z.number().int().min(0).max(3600),
@@ -62,6 +63,7 @@ async function status(tenantId: string) {
     settings: {
       enabled: settings!.enabled,
       reply_to_mentions: settings!.replyToMentions,
+      reply_to_shared_chat: settings!.replyToSharedChat,
       random_reply_pct: settings!.randomReplyPct,
       cooldown_seconds: settings!.cooldownSeconds,
       user_cooldown_seconds: settings!.userCooldownSeconds,
@@ -97,6 +99,7 @@ export const chatRoutes = new Hono<AppEnv>()
         .set({
           enabled: body.enabled,
           replyToMentions: body.reply_to_mentions,
+          ...(body.reply_to_shared_chat !== undefined && { replyToSharedChat: body.reply_to_shared_chat }),
           randomReplyPct: body.random_reply_pct,
           cooldownSeconds: body.cooldown_seconds,
           userCooldownSeconds: body.user_cooldown_seconds,

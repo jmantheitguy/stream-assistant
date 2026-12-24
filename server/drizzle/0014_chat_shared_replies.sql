@@ -1,0 +1,1 @@
+ALTER TABLE "chat_settings" ADD COLUMN "reply_to_shared_chat" boolean DEFAULT false NOT NULL;

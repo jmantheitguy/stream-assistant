@@ -183,6 +183,7 @@ export function ChatSettingsCard() {
   const canEdit = can('live_chat')
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [mentions, setMentions] = useState(true)
+  const [sharedChat, setSharedChat] = useState(false)
   const [access, setAccess] = useState<ChatAccess | null>(null)
   const [result, setResult] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -191,6 +192,7 @@ export function ChatSettingsCard() {
     api<ChatStatus>('GET', path('/chat')).then((s) => {
       setStatus(s)
       setMentions(s.settings.reply_to_mentions)
+      setSharedChat(s.settings.reply_to_shared_chat)
       setAccess(s.settings.access)
     })
   }, [path])
@@ -201,7 +203,7 @@ export function ChatSettingsCard() {
     setBusy(true)
     setResult(null)
     try {
-      const next = await api<ChatStatus>('PUT', path('/chat'), { ...toSettings(new FormData(e.currentTarget), status.settings), reply_to_mentions: mentions, access })
+      const next = await api<ChatStatus>('PUT', path('/chat'), { ...toSettings(new FormData(e.currentTarget), status.settings), reply_to_mentions: mentions, reply_to_shared_chat: sharedChat, access })
       setStatus(next)
       setAccess(next.settings.access)
       setResult({ tone: 'success', text: 'Saved. Changes apply to the next message.' })
@@ -227,6 +229,15 @@ export function ChatSettingsCard() {
                 </p>
               </div>
               <Switch label="Answer mentions" checked={mentions} onChange={setMentions} disabled={!canEdit} />
+            </div>
+            <div className="flex items-start justify-between gap-6">
+              <div>
+                <p className="text-[13px] font-medium">Answer collab viewers in Shared Chat</p>
+                <p className="mt-0.5 text-xs text-muted">
+                  During a Twitch Shared Chat, also reply to people chatting from your partners’ channels. They can’t use clip, title, or category commands either way.
+                </p>
+              </div>
+              <Switch label="Answer collab viewers in Shared Chat" checked={sharedChat} onChange={setSharedChat} disabled={!canEdit} />
             </div>
             <div className="grid gap-4 sm:grid-cols-3">
               <TextField

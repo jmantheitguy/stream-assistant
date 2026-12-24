@@ -232,6 +232,22 @@ test('ignored users, commands, shared chat, stale, paused, and disabled chat get
   expect(stored.map((r) => r.content)).toEqual(['@mybot old news', '@mybot paused?', '@mybot off?'])
 })
 
+test('partner viewers in Shared Chat get replies only when switched on, and never run commands', async () => {
+  const { ctx } = await liveChannel()
+  const partner = { source_broadcaster_user_id: 'other-channel', badges: [{ set_id: 'broadcaster' }] }
+  expect(await handle(ctx, msg('@mybot hi from the collab', 'guest1', partner))).toBe('shared_chat')
+  await db.update(schema.chatSettings).set({ replyToSharedChat: true }).where(eq(schema.chatSettings.tenantId, ctx.tenantId))
+  expect(await handle(ctx, msg('@mybot hi from the collab', 'guest1', partner))).toBe('queued')
+  // Named, not threaded: the parent message belongs to the partner channel.
+  expect(sent.at(-1)!.reply_parent_message_id).toBeUndefined()
+  expect(String(sent.at(-1)!.message)).toStartWith('@guest1 ')
+  // Even the partner streamer, with their own broadcaster badge, can't change this title.
+  clock += 30_000
+  expect(await handle(ctx, msg('@mybot title Hijacked', 'guest2', partner))).not.toBe('stream_command')
+  // Messages from this channel's own viewers are unaffected.
+  expect(await handle(ctx, msg('@mybot hi', 'viewer9', { source_broadcaster_user_id: ctx.broadcasterId }))).toBe('queued')
+})
+
 test('at most three replies wait at once; the rest are dropped', async () => {
   const { ctx } = await liveChannel()
   let release!: () => void

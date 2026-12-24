@@ -195,6 +195,9 @@ export const chatSettings = pgTable('chat_settings', {
   enabled: boolean('enabled').notNull().default(false),
   // Replies to messages that @mention the bot or reply to it.
   replyToMentions: boolean('reply_to_mentions').notNull().default(true),
+  // In a Twitch Shared Chat (collab), also answer viewers chatting from partner channels.
+  // They never get stream commands: their badges belong to another channel.
+  replyToSharedChat: boolean('reply_to_shared_chat').notNull().default(false),
   // Chance, in percent, of joining in on any other message.
   randomReplyPct: integer('random_reply_pct').notNull().default(5),
   // Minimum gap between unprompted replies, and between replies to the same chatter.

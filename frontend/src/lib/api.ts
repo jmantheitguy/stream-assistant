@@ -109,6 +109,7 @@ export interface Me {
 export interface ChatSettings {
   enabled: boolean
   reply_to_mentions: boolean
+  reply_to_shared_chat: boolean
   random_reply_pct: number
   cooldown_seconds: number
   user_cooldown_seconds: number

@@ -13,6 +13,8 @@ process.env.DISCORD_CLIENT_ID = 'discord-client'
 process.env.DISCORD_CLIENT_SECRET = 'discord-secret'
 process.env.DISCORD_BOT_TOKEN = 'discord-bot-token'
 process.env.RESEND_API_KEY = 're_test_key'
+// A real key in the shell must never reach tests; the ElevenLabs tests expect none.
+delete process.env.ELEVENLABS_API_KEY
 process.env.EMAIL_FROM = 'Stream Assistant <bot@example.com>'
 process.env.COOKIE_SECURE = 'false'
 process.env.LOG_LEVEL = 'error'

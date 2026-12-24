@@ -285,9 +285,11 @@ async function answerStreamCommand(ctx: ChatContext, e: ChatEvent, cmd: StreamCo
 export async function handleChatMessage(ctx: ChatContext, e: ChatEvent, sentAt: Date): Promise<{ decision: Decision; done?: Promise<void> }> {
   // Our own messages echo back through EventSub; answering them would loop.
   if (e.chatter_user_id === ctx.botId) return { decision: 'own_message' }
-  // In a Shared Chat session, messages from the partner channels arrive too.
-  if (e.source_broadcaster_user_id && e.source_broadcaster_user_id !== ctx.broadcasterId) return { decision: 'shared_chat' }
+  // In a Shared Chat session, messages from the partner channels arrive too. They are answered
+  // only when the streamer turned that on, and never run stream commands.
+  const partner = !!e.source_broadcaster_user_id && e.source_broadcaster_user_id !== ctx.broadcasterId
   const [settings] = await db.select().from(schema.chatSettings).where(eq(schema.chatSettings.tenantId, ctx.tenantId))
+  if (partner && !settings?.replyToSharedChat) return { decision: 'shared_chat' }
   if (!settings) return { decision: 'stored' }
   if (settings.ignoredUsers.includes(e.chatter_user_login.toLowerCase())) return { decision: 'ignored_user' }
   const text = e.message.text.trim()
@@ -304,7 +306,7 @@ export async function handleChatMessage(ctx: ChatContext, e: ChatEvent, sentAt: 
   // An old message, such as one delivered late after a reconnect, is never acted on.
   if (now - sentAt.getTime() > STALE_MS) return { decision: 'stored' }
   // Title and category commands work even while replies are paused: they were asked for directly.
-  const command = parseStreamCommand(ctx, text)
+  const command = partner ? null : parseStreamCommand(ctx, text)
   if (command && (await allows(ctx, e, ruleFor(settings.access, command.kind as Command)))) {
     return { decision: 'stream_command', done: answerStreamCommand(ctx, e, command) }
   }
@@ -361,7 +363,10 @@ async function deliverReply(ctx: ChatContext, e: ChatEvent, incoming: { id: stri
   const m = schema.chatMessages
   try {
     const token = await oauth.getAccessToken(ctx.tenantId, 'bot')
-    const result = await sendChatMessage(token, ctx.broadcasterId, ctx.botId, outcome.reply, mentioned ? e.message_id : undefined)
+    // A partner channel's message may not be threadable from this channel, so name the viewer instead.
+    const partner = !!e.source_broadcaster_user_id && e.source_broadcaster_user_id !== ctx.broadcasterId
+    const text = partner ? `@${e.chatter_user_login} ${outcome.reply}`.slice(0, 500) : outcome.reply
+    const result = await sendChatMessage(token, ctx.broadcasterId, ctx.botId, text, mentioned && !partner ? e.message_id : undefined)
     pace.lastSentAt = chatbotDeps.now()
     if (result.sent) await db.update(m).set({ externalId: result.messageId }).where(eq(m.id, outcome.replyMessageId))
     else await db.update(m).set({ deliveryError: result.reason }).where(eq(m.id, outcome.replyMessageId))
