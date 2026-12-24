@@ -303,14 +303,15 @@ export const teamRoutes = new Hono<AppEnv>()
     if (!credential?.hash || !(await ctx.password.verify({ hash: credential.hash, password: body.password }))) {
       throw new HttpError(400, 'Your password is incorrect')
     }
-    // Only the signed-in owner can transfer, even though platform admins pass ownerOnly.
+    // The owner transfers with their own password; a platform admin can transfer any channel with theirs.
     await db.transaction(async (tx) => {
       const rows = await tx.select({ userId: m.userId, role: m.role }).from(m).where(eq(m.tenantId, tenantId)).for('update')
-      if (!rows.some((r) => r.userId === user.id && r.role === 'streamer')) throw new HttpError(403, 'Only the channel owner can transfer it')
+      const owner = rows.find((r) => r.role === 'streamer')
+      if (!owner || (owner.userId !== user.id && !user.isPlatformAdmin)) throw new HttpError(403, 'Only the channel owner can transfer it')
       const next = rows.find((r) => r.userId === body.user_id)
       if (!next || next.role === 'streamer') throw new HttpError(404, 'Pick someone who already has access to this channel')
       // The old owner keeps every permission; only team management and ownership move.
-      await tx.update(m).set({ role: 'manager', permissions: [...PERMISSIONS], teamRoleId: null }).where(and(eq(m.tenantId, tenantId), eq(m.userId, user.id)))
+      await tx.update(m).set({ role: 'manager', permissions: [...PERMISSIONS], teamRoleId: null }).where(and(eq(m.tenantId, tenantId), eq(m.userId, owner.userId)))
       await tx.update(m).set({ role: 'streamer', permissions: [], teamRoleId: null }).where(and(eq(m.tenantId, tenantId), eq(m.userId, body.user_id)))
       const [person] = await tx.select({ name: schema.user.name }).from(schema.user).where(eq(schema.user.id, body.user_id))
       await audit(tx, 'channel.transferred', { actorUserId: user.id, tenantId, ip: clientIp(c), details: { to: person!.name, from_role: next.role } })

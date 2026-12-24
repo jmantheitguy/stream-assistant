@@ -125,7 +125,7 @@ All routes are under `/api`. Mutating requests need the session cookie and the `
 
 ## Permissions
 
-Defined in `server/src/permissions.ts`. Owners can do everything; platform admins can too, for support. Managing the team, custom roles, and transfer stays with the owner, so nobody can give themselves more access.
+Defined in `server/src/permissions.ts`. Owners can do everything; platform admins can too, on every channel, including ones they were never added to. Among delegates, managing the team, custom roles, and transfer stays with the owner, so nobody can give themselves more access.
 
 | Permission | Lets a delegate change |
 | --- | --- |

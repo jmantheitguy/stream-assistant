@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { api, ApiError, setCsrfToken, type Me, type Permission, type Role } from './api'
+import { api, ApiError, PERMISSIONS, setCsrfToken, type Me, type Permission, type Role } from './api'
 
 type Membership = Me['memberships'][number]
 
@@ -10,11 +10,13 @@ interface AuthState {
   loading: boolean
   /** The channel being viewed. An account can own one channel and help run others. */
   channel: Membership | null
+  /** Channels this account can open: its own, ones it helps with, and for platform admins every other one. */
+  channels: Membership[]
   tenantId: string | null
   role: Role | null
   /** Whether this account may change an area. Everyone with access can read. */
   can: (permission: Permission) => boolean
-  /** Only the owner manages who has access and can transfer the channel. */
+  /** Only the owner, or a platform admin, manages who has access and can transfer the channel. */
   isOwner: boolean
   ownsChannel: boolean
   switchChannel: (tenantId: string) => void
@@ -56,19 +58,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const memberships = me?.memberships ?? []
   const owned = memberships.find((x) => x.role === 'streamer')
+  // Platform admins manage every channel, including ones they were never added to.
+  const admin = !!me?.is_platform_admin
+  const managed: Membership[] = (me?.admin_channels ?? []).map((t) => ({ ...t, role: 'streamer', permissions: [...PERMISSIONS], team_role: 'Admin' }))
+  const channels = [...memberships, ...managed]
   // The last channel chosen on this device, else your own, else the first you help with.
-  const channel = memberships.find((x) => x.tenant_id === selected) ?? owned ?? memberships[0] ?? null
+  const channel = channels.find((x) => x.tenant_id === selected) ?? owned ?? channels[0] ?? null
   const role = channel?.role ?? null
-  // The server lets platform admins do anything, for support. The dashboard follows the
-  // role shown in the channel menu, so what you see matches what you were given.
   const value: AuthState = {
     me,
     loading,
     channel,
+    channels,
     tenantId: channel?.tenant_id ?? null,
     role,
-    can: (p) => !!channel?.permissions.includes(p),
-    isOwner: role === 'streamer',
+    can: (p) => admin || !!channel?.permissions.includes(p),
+    isOwner: admin || role === 'streamer',
     ownsChannel: !!owned,
     switchChannel,
     signedIn,

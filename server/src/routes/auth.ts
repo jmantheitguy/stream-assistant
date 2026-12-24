@@ -130,6 +130,12 @@ export async function me(user: { id: string; email: string; name: string; isPlat
     .leftJoin(schema.teamRoles, eq(schema.teamRoles.id, schema.memberships.teamRoleId))
     .where(eq(schema.memberships.userId, user.id))
     .orderBy(asc(schema.memberships.createdAt))
+  // Platform admins manage every channel, so they also get the ones they are not a member of.
+  const others = user.isPlatformAdmin
+    ? (await db.select({ tenant_id: schema.tenants.id, tenant_name: schema.tenants.name }).from(schema.tenants).orderBy(asc(schema.tenants.name))).filter(
+        (t) => !rows.some((r) => r.tenant_id === t.tenant_id),
+      )
+    : []
   const [twitch] = await db
     .select({ linked_at: schema.account.createdAt })
     .from(schema.account)
@@ -143,6 +149,7 @@ export async function me(user: { id: string; email: string; name: string; isPlat
     twitch_linked_at: twitch?.linked_at ?? null,
     // Owners hold every permission; the dashboard shows and hides controls from this list.
     memberships: rows.map((r) => ({ ...r, permissions: r.role === 'streamer' ? [...PERMISSIONS] : r.permissions })),
+    admin_channels: others,
   }
 }
 

@@ -104,6 +104,8 @@ export interface Me {
   twitch_linked_at: string | null
   /** permissions: what this account may change; owners get all. team_role: custom role name. */
   memberships: { tenant_id: string; tenant_name: string; role: Role; permissions: Permission[]; team_role: string | null }[]
+  /** Platform admins only: every other channel on this server. */
+  admin_channels: { tenant_id: string; tenant_name: string }[]
 }
 
 export interface ChatSettings {

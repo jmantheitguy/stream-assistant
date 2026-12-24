@@ -55,8 +55,8 @@ export const voiceRoutes = new Hono<AppEnv>()
   .put('/', allowedTo('live_chat'), async (c) => {
     const body = await parseBody(c, SettingsBody)
     const { tenantId, role } = c.get('access')
-    // Only the owner decides whether the app's log, which holds everything the mic hears, leaves the PC.
-    const shareLog = role === 'streamer' && body.share_log !== undefined ? body.share_log : (await voiceSettings(tenantId)).share_log
+    // Only the owner, or a platform admin, decides whether the app's log, which holds everything the mic hears, leaves the PC.
+    const shareLog = (role === 'streamer' || c.get('auth').user.isPlatformAdmin) && body.share_log !== undefined ? body.share_log : (await voiceSettings(tenantId)).share_log
     const values = {
       wakeWord: body.wake_word,
       speakReplies: body.speak_replies,

@@ -211,8 +211,6 @@ test('the owner can hand the channel to a delegate and stays on as a manager', a
     ['heir@example.com', 'streamer'],
   ])
   expect(outbox).toEqual([])
-  // The old owner can no longer transfer it.
-  expect((await s.send('POST', s.path('/transfer'), { user_id: heirId, password: PASSWORD })).status).toBe(403)
 })
 
 test('a transfer needs a delegate of this channel who owns no channel yet', async () => {
@@ -233,13 +231,28 @@ test('a transfer needs a delegate of this channel who owns no channel yet', asyn
     [otherChannel, 'streamer'],
     [s.tenantId, 'manager'],
   ])
-  // A manager cannot transfer, and a platform admin cannot transfer a channel they do not own.
+  // A manager cannot transfer.
   expect((await b.send('POST', s.path('/transfer'), { user_id: busy, password: PASSWORD })).status).toBe(404)
-  const [a] = await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, 'owner@example.com'))
-  await db.insert(schema.memberships).values({ userId: a!.id, tenantId: otherChannel, role: 'moderator' })
+})
+
+test('a platform admin sees every channel and can transfer one they are not part of', async () => {
+  const s = await setupStreamer()
+  const otherChannel = await makeUser('busy@example.com', 'streamer')
   await makeUser('helper@example.com', 'moderator', otherChannel)
-  const helper = await userId('helper@example.com')
-  expect((await s.send('POST', `/api/tenants/${otherChannel}/transfer`, { user_id: helper, password: PASSWORD })).status).toBe(403)
+  const me = await s.getJson('/api/auth/me')
+  expect(me.admin_channels).toEqual([{ tenant_id: otherChannel, tenant_name: 'busy@example.com-chan' }])
+  // Not for anyone else: the other owner sees only their own channel.
+  const b = await signIn('busy@example.com')
+  expect((await b.getJson('/api/auth/me')).admin_channels).toEqual([])
+  // Owner-only switches too, such as the voice app's log sharing.
+  const voice = { wake_word: 'Proto', speak_replies: true, post_to_chat: false, share_log: true }
+  expect((await s.send('PUT', `/api/tenants/${otherChannel}/voice`, voice)).status).toBe(200)
+  expect((await b.getJson(`/api/tenants/${otherChannel}/voice`)).settings.share_log).toBe(true)
+  // The admin's own password, not the owner's.
+  expect((await s.send('POST', `/api/tenants/${otherChannel}/transfer`, { user_id: await userId('helper@example.com'), password: 'wrong password here' })).status).toBe(400)
+  expect((await s.send('POST', `/api/tenants/${otherChannel}/transfer`, { user_id: await userId('helper@example.com'), password: PASSWORD })).status).toBe(200)
+  expect(tenants(await b.getJson('/api/auth/me'))).toEqual([[otherChannel, 'manager']])
+  expect(tenants(await (await signIn('helper@example.com')).getJson('/api/auth/me'))).toEqual([[otherChannel, 'streamer']])
 })
 
 test('each permission opens exactly its own area, and changes take effect on the next request', async () => {

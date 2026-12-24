@@ -24,7 +24,7 @@ const NEW_CHANNEL = '__new'
 
 /** Picks which channel the dashboard shows: your own, or one you were given access to. */
 function ChannelSwitcher() {
-  const { me, channel, ownsChannel, switchChannel } = useAuth()
+  const { me, channel, channels, ownsChannel, switchChannel } = useAuth()
   const navigate = useNavigate()
   if (!me || !channel) return null
   return (
@@ -44,7 +44,7 @@ function ChannelSwitcher() {
           }}
           className="h-10 w-full appearance-none rounded-lg border border-line-strong bg-panel-2 pr-8 pl-3 text-[13px] font-medium text-text hover:border-faint focus:border-accent focus:outline-none"
         >
-          {me.memberships.map((m) => (
+          {channels.map((m) => (
             <option key={m.tenant_id} value={m.tenant_id}>
               {m.tenant_name} · {m.team_role ?? roleLabel[m.role]}
             </option>
