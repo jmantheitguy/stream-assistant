@@ -124,7 +124,7 @@ export interface ChatSettings {
 /** Twitch audiences, narrowest first. Each includes the narrower ones. */
 export const LEVELS = ['broadcaster', 'moderator', 'vip', 'subscriber', 'everyone'] as const
 export type Level = (typeof LEVELS)[number]
-export const COMMANDS = ['replies', 'title', 'category', 'clip', 'shoutout'] as const
+export const COMMANDS = ['replies', 'title', 'category', 'clip', 'shoutout', 'vts'] as const
 export type Command = (typeof COMMANDS)[number]
 export interface ChatRule {
   level: Level

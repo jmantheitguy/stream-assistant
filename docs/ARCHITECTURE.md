@@ -168,7 +168,7 @@ In the app: speech detection on 16 kHz audio splits utterances; each one goes to
 | Streamer | Configure their tenant, connect accounts, approve sensitive actions. | Touch another tenant. |
 | Moderator | Read configuration and usage; later, approved moderation actions. | Change AI, budget, keys, or connections. |
 | Viewer | Send chat that the assistant may answer. | Instruct the model, change memory or settings, or trigger privileged actions. |
-| Windows companion | Send the streamer's transcribed questions for its own channel and receive answers. | Call the dashboard API, reach other tenants, or pair itself (pairing needs a code from the channel owner). |
+| Windows companion | Send the streamer's transcribed questions for its own channel and receive answers; run VTube Studio hotkeys on the allowed list it was sent. | Call the dashboard API, reach other tenants, or pair itself (pairing needs a code from the channel owner). |
 | Internal service | Run scheduled jobs such as Twitch token validation. | Accept external input. |
 
 Untrusted inputs are chat, transcriptions, external API responses, and AI-generated tool arguments. The model never decides authorization: every privileged tool call goes through code that checks the actor's role, the action's allowlist entry, and its argument schema, and sensitive actions (ending a stream, bans, deleting data, security settings, disabling integrations) also need explicit confirmation. Voice is not treated as identity: a paired PC is trusted as the streamer because only the owner can pair it, and today it can only clip and change the title and category, the same commands moderators have in chat.

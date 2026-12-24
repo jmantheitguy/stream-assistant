@@ -2,6 +2,7 @@ import { CheckCircle2, Download, KeyRound, Laptop, Mic } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { ConfirmButton } from '../components/Actions'
 import { Button, Card, Dot, EmptyState, Notice, PageHeader, SaveBar, SavedStatus, SelectField, Switch, TextField } from '../components/ui'
+import { VtsCard, type VtsSettings, type VtsStatus } from '../components/VtsCard'
 import { api, timeAgo } from '../lib/api'
 import { useAuth, useTenantPath } from '../lib/auth'
 
@@ -28,6 +29,7 @@ interface Device {
   id: string
   name: string
   connected: boolean
+  vts: VtsStatus | null
   last_seen_at: string | null
   created_at: string
 }
@@ -53,6 +55,7 @@ export default function VoicePage() {
   const [saved, setSaved] = useState<Settings | null>(null)
   const [form, setForm] = useState<Settings | null>(null)
   const [devices, setDevices] = useState<Device[]>([])
+  const [vts, setVts] = useState<VtsSettings | null>(null)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<string | undefined>()
   const [error, setError] = useState<string | null>(null)
@@ -66,7 +69,8 @@ export default function VoicePage() {
 
   const load = useCallback(
     () =>
-      api<{ settings: Settings; elevenlabs: KeyStatus; devices: Device[] }>('GET', path('/voice')).then((v) => {
+      api<{ settings: Settings; elevenlabs: KeyStatus; vts: VtsSettings; devices: Device[] }>('GET', path('/voice')).then((v) => {
+        setVts((x) => x ?? v.vts)
         setSaved(v.settings)
         setForm((f) => f ?? v.settings)
         setKeyStatus(v.elevenlabs)
@@ -311,6 +315,8 @@ export default function VoicePage() {
           />
         </div>
       </Card>
+
+      {vts && <VtsCard path={path} canEdit={canEdit} initial={vts} apps={devices.flatMap((d) => (d.connected && d.vts ? [d.vts] : []))} />}
 
       {canEdit && <SaveBar dirty={dirty} saving={saving} onSave={save} onReset={() => setForm(saved)} message={message} />}
       <p className="mt-6 flex items-center gap-1.5 text-xs text-faint">

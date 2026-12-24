@@ -10,7 +10,15 @@ public sealed record VoiceSettings(
     [property: JsonPropertyName("speak_replies")] bool SpeakReplies,
     [property: JsonPropertyName("post_to_chat")] bool PostToChat,
     // Set by the channel owner on the dashboard: also send the app's log to the server.
-    [property: JsonPropertyName("share_log")] bool ShareLog = false);
+    [property: JsonPropertyName("share_log")] bool ShareLog = false,
+    // VTube Studio: whether to connect, and the only hotkeys the server may ask this app to run.
+    [property: JsonPropertyName("vts_enabled")] bool VtsEnabled = false,
+    [property: JsonPropertyName("vts_hotkeys")] IReadOnlyList<string>? VtsHotkeys = null);
+
+/// <summary>The server asks to run a VTube Studio hotkey, and waits for vts_result.</summary>
+public sealed record VtsTrigger(
+    [property: JsonPropertyName("request_id")] string RequestId,
+    [property: JsonPropertyName("hotkey")] string Hotkey);
 
 public sealed record Reply(
     [property: JsonPropertyName("request_id")] string RequestId,
@@ -56,6 +64,7 @@ public sealed class CompanionClient(Uri server, string deviceId, string secret, 
     public event Action<ConnectionState, string?>? StateChanged;
     public event Action<VoiceSettings>? SettingsChanged;
     public event Action<Reply>? ReplyReceived;
+    public event Action<VtsTrigger>? VtsTriggerReceived;
 
     public VoiceSettings? Settings { get; private set; }
     public string? Channel { get; private set; }
@@ -115,6 +124,9 @@ public sealed class CompanionClient(Uri server, string deviceId, string secret, 
                                 break;
                             case "heard":
                                 Heard(payload);
+                                break;
+                            case "vts_trigger":
+                                if (payload.Deserialize<VtsTrigger>(Json) is { } trigger) VtsTriggerReceived?.Invoke(trigger);
                                 break;
                         }
                     }
@@ -207,6 +219,29 @@ public sealed class CompanionClient(Uri server, string deviceId, string secret, 
     {
         if (State != ConnectionState.Connected) return;
         try { await SendAsync("log", new { line }, CancellationToken.None); }
+        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException) { }
+    }
+
+    /// <summary>Tells the server how VTube Studio is connected and which hotkeys it has, for the dashboard.</summary>
+    public Task SendVtsStatusAsync(VtsState state, string? model, IReadOnlyList<string> hotkeys) =>
+        TrySendAsync("vts_status", new { state = VtsStateName(state), model, hotkeys });
+
+    public Task SendVtsResultAsync(string requestId, bool ok) => TrySendAsync("vts_result", new { request_id = requestId, ok });
+
+    public static string VtsStateName(VtsState state) => state switch
+    {
+        VtsState.Connecting => "connecting",
+        VtsState.NeedsApproval => "needs_approval",
+        VtsState.Denied => "denied",
+        VtsState.NotRunning => "not_running",
+        VtsState.Connected => "connected",
+        _ => "off",
+    };
+
+    async Task TrySendAsync(string type, object payload)
+    {
+        if (State != ConnectionState.Connected) return;
+        try { await SendAsync(type, payload, CancellationToken.None); }
         catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException) { }
     }
 

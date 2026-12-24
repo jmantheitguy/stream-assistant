@@ -10,7 +10,8 @@
 // Protocol: the app opens /api/companion/ws and must send `hello {device_id, secret}` within five
 // seconds. After that, JSON messages `{type, payload}` go both ways: `audio` (answered with
 // `heard`) and `transcript` from the app, `reply` and `settings` from the server, and
-// `ping`/`pong`. A device that is removed, or whose secret is wrong, is closed with code 4401 so
+// `ping`/`pong`. For VTube Studio (see vts.ts), the app reports `vts_status` and answers each
+// `vts_trigger` with `vts_result`. A device that is removed, or whose secret is wrong, is closed with code 4401 so
 // the app knows to pair again.
 
 import { randomInt, timingSafeEqual } from 'node:crypto'
@@ -25,6 +26,7 @@ import { RateLimiter, hashToken } from './security'
 import { sendChatMessage } from './twitch/api'
 import { parseNaturalCommand, runStreamCommand, streamRequestHelp } from './twitch/chatbot'
 import * as oauth from './twitch/oauth'
+import { afterReply, matchHotkey, react, reactionsFor, setVtsLink, vtsProblem, vtsSettings } from './vts'
 
 export const COMPANION_PATH = '/api/companion/ws'
 export const PAIRING_TTL_MS = 5 * 60 * 1000
@@ -47,11 +49,22 @@ export interface VoiceSettings {
   share_log: boolean
   /** The ElevenLabs voice that reads answers aloud. */
   voice_id: string
+  /** Whether the app should connect to VTube Studio, and the only hotkeys it may run there. */
+  vts_enabled: boolean
+  vts_hotkeys: string[]
 }
 
 export async function voiceSettings(tenantId: string): Promise<VoiceSettings> {
-  const [row] = await db.select().from(schema.voiceSettings).where(eq(schema.voiceSettings.tenantId, tenantId))
-  return { wake_word: row?.wakeWord ?? 'Assistant', speak_replies: row?.speakReplies ?? true, post_to_chat: row?.postToChat ?? false, share_log: row?.shareLog ?? false, voice_id: row?.elevenVoiceId ?? DEFAULT_VOICE_ID }
+  const [[row], vts] = await Promise.all([db.select().from(schema.voiceSettings).where(eq(schema.voiceSettings.tenantId, tenantId)), vtsSettings(tenantId)])
+  return {
+    wake_word: row?.wakeWord ?? 'Assistant',
+    speak_replies: row?.speakReplies ?? true,
+    post_to_chat: row?.postToChat ?? false,
+    share_log: row?.shareLog ?? false,
+    voice_id: row?.elevenVoiceId ?? DEFAULT_VOICE_ID,
+    vts_enabled: vts.enabled,
+    vts_hotkeys: vts.enabled ? vts.hotkeys : [],
+  }
 }
 
 async function connection(tenantId: string, kind: 'broadcaster' | 'bot') {
@@ -71,6 +84,13 @@ export interface VoiceAnswer {
 /** Turns one question or command from the streamer into what the bot says back. */
 export async function answerStreamer(tenantId: string, text: string): Promise<VoiceAnswer> {
   const broadcaster = await connection(tenantId, 'broadcaster')
+  // "Proto, spin" or "do the spin": a VTube Studio hotkey the streamer allowed for voice.
+  const vts = await vtsSettings(tenantId)
+  const hotkey = vts.enabled && vts.onVoice ? matchHotkey(vts.hotkeys, text) : null
+  if (hotkey) {
+    const result = await react(tenantId, hotkey, 'voice')
+    return result === 'done' ? { kind: 'command', text: 'Done.' } : { kind: 'error', text: vtsProblem(result, vts.hotkeys) ?? 'Give it a second.' }
+  }
   const command = parseNaturalCommand(text)
   const help = command ? null : streamRequestHelp(text)
   let answer: VoiceAnswer
@@ -87,12 +107,14 @@ export async function answerStreamer(tenantId: string, text: string): Promise<Vo
       source: 'voice',
       isSimulated: false,
       priority: 'high',
+      reactions: await reactionsFor(tenantId),
     })
     if (!outcome.reply) {
       log.warn('No voice reply', { tenant_id: tenantId, event: 'voice.no_reply', reason: outcome.error ?? outcome.withheldReason })
       return { kind: 'error', text: outcome.error ? 'I can’t answer right now. Check the dashboard.' : 'I’d better not answer that one.' }
     }
     answer = { kind: 'answer', text: outcome.reply }
+    void afterReply(tenantId, outcome.reaction)
   }
   // A shoutout is for chat, so it goes there whatever the voice settings say.
   if (command?.kind === 'shoutout' || (await voiceSettings(tenantId)).post_to_chat) await postToChat(tenantId, answer.text)
@@ -120,6 +142,60 @@ interface Conn {
   logs: { count: number; since: number }
   /** Whether the owner turned log sharing on; lines from an app that ignores it are dropped. */
   shareLog: boolean
+  /** The app's connection to VTube Studio, as it last reported it. */
+  vts: VtsStatus
+}
+
+export interface VtsStatus {
+  state: 'off' | 'connecting' | 'needs_approval' | 'denied' | 'not_running' | 'connected'
+  model: string | null
+  hotkeys: string[]
+}
+const VtsStatusBody = z.object({
+  state: z.enum(['off', 'connecting', 'needs_approval', 'denied', 'not_running', 'connected']),
+  model: z.string().max(100).nullable().optional(),
+  hotkeys: z.array(z.string().max(64)).max(200),
+})
+const VtsResultBody = z.object({ request_id: z.string().max(64), ok: z.boolean() })
+
+/** Hotkey runs waiting for the app's answer. */
+const waitingVts = new Map<string, (ok: boolean) => void>()
+export const VTS_RESULT_TIMEOUT_MS = 5_000
+
+function vtsStatus(ws: ServerWebSocket<Conn>, payload: unknown) {
+  const parsed = VtsStatusBody.safeParse(payload)
+  if (!parsed.success) return
+  ws.data.vts = { state: parsed.data.state, model: parsed.data.model ?? null, hotkeys: parsed.data.hotkeys }
+}
+
+function vtsResult(payload: unknown) {
+  const parsed = VtsResultBody.safeParse(payload)
+  if (parsed.success) waitingVts.get(parsed.data.request_id)?.(parsed.data.ok)
+}
+
+const vtsReadyApp = (tenantId: string) => [...live.values()].find((ws) => ws.data.tenantId === tenantId && ws.data.vts.state === 'connected')
+
+setVtsLink({
+  ready: (tenantId) => !!vtsReadyApp(tenantId),
+  async run(tenantId, hotkey) {
+    const ws = vtsReadyApp(tenantId)
+    if (!ws) return 'offline'
+    const requestId = crypto.randomUUID()
+    const ok = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), VTS_RESULT_TIMEOUT_MS)
+      waitingVts.set(requestId, (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      })
+      send(ws, 'vts_trigger', { request_id: requestId, hotkey })
+    }).finally(() => waitingVts.delete(requestId))
+    return ok ? 'done' : 'failed'
+  },
+})
+
+/** Each connected app's VTube Studio connection, for the dashboard. */
+export function vtsStatuses(tenantId: string): Map<string, VtsStatus> {
+  return new Map([...live.values()].filter((ws) => ws.data.tenantId === tenantId).map((ws) => [ws.data.deviceId!, ws.data.vts]))
 }
 
 /** Shared log lines per device per minute; the rest are dropped. */
@@ -210,7 +286,7 @@ async function hear(ws: ServerWebSocket<Conn>, payload: unknown) {
 
 export function upgradeCompanion(req: Request, server: Server<Conn>): boolean {
   if (new URL(req.url).pathname !== COMPANION_PATH) return false
-  return server.upgrade(req, { data: { deviceId: null, tenantId: null, busy: false, helloTimer: null, logs: { count: 0, since: 0 }, shareLog: false } })
+  return server.upgrade(req, { data: { deviceId: null, tenantId: null, busy: false, helloTimer: null, logs: { count: 0, since: 0 }, shareLog: false, vts: { state: 'off', model: null, hotkeys: [] } } })
 }
 
 /** Paired devices of a channel that are connected right now. */
@@ -306,6 +382,8 @@ export const companionSocket: WebSocketHandler<Conn> = {
     else if (msg.type === 'audio') await hear(ws, msg.payload)
     else if (msg.type === 'transcript') await transcript(ws, msg.payload)
     else if (msg.type === 'log') shareLog(ws, msg.payload)
+    else if (msg.type === 'vts_status') vtsStatus(ws, msg.payload)
+    else if (msg.type === 'vts_result') vtsResult(msg.payload)
   },
   close(ws) {
     if (ws.data.helloTimer) clearTimeout(ws.data.helloTimer)

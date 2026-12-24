@@ -9,6 +9,7 @@ import { log } from '../src/log'
 import { app } from '../src/index'
 import * as oauth from '../src/twitch/oauth'
 import { forgetStreamInfo } from '../src/twitch/stream'
+import { resetVtsPacing } from '../src/vts'
 import { type Client, makeUser, setupStreamer, signIn } from './helpers'
 
 const realOpenAI = PROVIDERS.get('openai')!
@@ -18,6 +19,7 @@ let chat: Record<string, unknown>[] = []
 let patches: Record<string, unknown>[] = []
 let eleven: { path: string; key: string | null; form?: FormData; body?: any }[] = []
 let ttsFails = false
+let modelText = 'We are playing Celeste.'
 
 // The real server setup: the companion socket next to the Hono app.
 let server: ReturnType<typeof Bun.serve>
@@ -32,6 +34,8 @@ beforeEach(() => {
   patches = []
   eleven = []
   ttsFails = false
+  modelText = 'We are playing Celeste.'
+  resetVtsPacing()
   forgetStreamInfo()
   PROVIDERS.set('openai', {
     ...realOpenAI,
@@ -39,7 +43,7 @@ beforeEach(() => {
       name: 'openai',
       async generate(request): Promise<GenerateResult> {
         prompts.push(request)
-        return { text: 'We are playing Celeste.', usage: usage({ inputTokens: 100, outputTokens: 10 }), model: 'gpt-6-luna', responseId: 'r' }
+        return { text: modelText, usage: usage({ inputTokens: 100, outputTokens: 10 }), model: 'gpt-6-luna', responseId: 'r' }
       },
       async checkCredentials() {},
     },
@@ -155,14 +159,14 @@ test('a pairing code works once, only for the owner, and the app then connects w
   const a = app_()
   await opened(a.ws)
   say(a.ws, 'hello', { device_id: device.device_id, secret: device.secret, version: '0.1.0' })
-  expect(await a.next('welcome')).toEqual({ channel: device.channel, settings: { wake_word: 'Assistant', speak_replies: true, post_to_chat: false, share_log: false, voice_id: 'EXAVITQu4vr4xnSDxMaL' } })
+  expect(await a.next('welcome')).toEqual({ channel: device.channel, settings: { wake_word: 'Assistant', speak_replies: true, post_to_chat: false, share_log: false, voice_id: 'EXAVITQu4vr4xnSDxMaL', vts_enabled: false, vts_hotkeys: [] } })
   say(a.ws, 'ping', {})
   await a.next('pong')
   expect((await s.getJson(s.path('/voice'))).devices.find((d: any) => d.id === device.device_id).connected).toBe(true)
 
   // Settings changes reach the app right away.
   expect((await s.send('PUT', s.path('/voice'), { wake_word: ' Proto ', speak_replies: true, post_to_chat: true })).status).toBe(200)
-  expect(await a.next('settings')).toEqual({ wake_word: 'Proto', speak_replies: true, post_to_chat: true, share_log: false, voice_id: 'EXAVITQu4vr4xnSDxMaL' })
+  expect(await a.next('settings')).toEqual({ wake_word: 'Proto', speak_replies: true, post_to_chat: true, share_log: false, voice_id: 'EXAVITQu4vr4xnSDxMaL', vts_enabled: false, vts_hotkeys: [] })
   expect((await s.send('PUT', s.path('/voice'), { wake_word: 'P<script>', speak_replies: true, post_to_chat: true })).status).toBe(422)
 
   // Removing the device closes its connection with the code that tells the app to pair again.
@@ -353,4 +357,64 @@ test('voice commands are recognized in the words Whisper writes, and everything 
   expect(parseVoiceCommand('what was the best clip today?')).toBeNull()
   expect(parseVoiceCommand('do you like the title?')).toBeNull()
   expect(parseVoiceCommand('clip that guy is so funny')).toBeNull()
+})
+
+test('VTube Studio: off until turned on, then only allowed hotkeys run, by voice and when the AI picks one', async () => {
+  const s = await setupStreamer()
+  await connectTwitch(s)
+  const device = await pair(s)
+  const a = app_()
+  await opened(a.ws)
+  say(a.ws, 'hello', { device_id: device.device_id, secret: device.secret })
+  expect((await a.next('welcome')).settings).toMatchObject({ vts_enabled: false, vts_hotkeys: [] })
+  const view = await s.getJson(s.path('/voice'))
+  expect(view.vts).toEqual({ enabled: false, on_ai: false, on_voice: false, on_random: false, on_chat: false, hotkeys: [], random_pct: 10, cooldown_seconds: 60 })
+
+  // The app reports what VTube Studio has; the dashboard lists it to choose from.
+  say(a.ws, 'vts_status', { state: 'connected', model: 'Proto v3', hotkeys: ['Spin', 'Laugh', 'Rage Quit'] })
+  await Bun.sleep(50)
+  expect((await s.getJson(s.path('/voice'))).devices[0].vts).toEqual({ state: 'connected', model: 'Proto v3', hotkeys: ['Spin', 'Laugh', 'Rage Quit'] })
+
+  // Off: "spin" is just a question, and the AI isn't offered reactions.
+  say(a.ws, 'transcript', { request_id: 'q1', text: 'spin', via: 'wake_word' })
+  expect((await a.next('reply')).kind).toBe('answer')
+  expect(prompts[0]!.developerPrompt).not.toContain('Model reactions')
+
+  const vts = { enabled: true, on_ai: false, on_voice: true, on_random: false, on_chat: false, hotkeys: ['Spin', 'Laugh'], random_pct: 10, cooldown_seconds: 60 }
+  expect((await s.send('PUT', s.path('/voice/vts'), vts)).status).toBe(200)
+  expect(await a.next('settings')).toMatchObject({ vts_enabled: true, vts_hotkeys: ['Spin', 'Laugh'] })
+
+  // By voice: the app is asked to run it, and "Done" waits for VTube Studio's answer.
+  say(a.ws, 'transcript', { request_id: 'q2', text: 'Do the spin, please.', via: 'wake_word' })
+  const trigger = await a.next('vts_trigger')
+  expect(trigger.hotkey).toBe('Spin')
+  say(a.ws, 'vts_result', { request_id: trigger.request_id, ok: true })
+  expect(await a.next('reply')).toMatchObject({ request_id: 'q2', text: 'Done.', kind: 'command' })
+  // A hotkey VTube Studio has but the streamer didn't allow is never sent.
+  say(a.ws, 'transcript', { request_id: 'q3', text: 'rage quit', via: 'wake_word' })
+  expect((await a.next('reply')).kind).toBe('answer')
+  expect(a.got.some((m) => m.type === 'vts_trigger')).toBe(false)
+
+  // The AI picks one: offered as data, the tag never reaches the answer, and the app runs it.
+  await s.send('PUT', s.path('/voice/vts'), { ...vts, on_ai: true })
+  await a.next('settings')
+  modelText = 'That was hilarious! [react: laugh]'
+  resetVtsPacing() // the voice reaction a moment ago would hold it back
+  say(a.ws, 'transcript', { request_id: 'q4', text: 'did you see that?', via: 'wake_word' })
+  expect((await a.next('reply')).text).toBe('That was hilarious!')
+  const picked = await a.next('vts_trigger')
+  expect(picked.hotkey).toBe('Laugh')
+  say(a.ws, 'vts_result', { request_id: picked.request_id, ok: true })
+  expect(prompts.at(-1)!.developerPrompt).toContain('[react: NAME]')
+  expect(prompts.at(-1)!.messages[0]!.content).toContain('["Spin","Laugh"]')
+  // Within the cooldown, the next pick is skipped; a made-up name is taken off but never run.
+  say(a.ws, 'transcript', { request_id: 'q5', text: 'again?', via: 'wake_word' })
+  expect((await a.next('reply')).text).toBe('That was hilarious!')
+  modelText = 'Sure. [react: Self Destruct]'
+  resetVtsPacing()
+  say(a.ws, 'transcript', { request_id: 'q6', text: 'one more?', via: 'wake_word' })
+  expect((await a.next('reply')).text).toBe('Sure.')
+  await Bun.sleep(100)
+  expect(a.got.some((m) => m.type === 'vts_trigger')).toBe(false)
+  a.ws.close()
 })

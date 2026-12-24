@@ -32,6 +32,9 @@ public sealed class LocalSettings
     public int VoiceRate { get; set; }
     public int VoiceVolume { get; set; } = 100;
     public bool Paused { get; set; }
+    /// <summary>VTube Studio's API port (its default is 8001), and the plugin token it gave, encrypted like the secret.</summary>
+    public int VtsPort { get; set; } = 8001;
+    public string? ProtectedVtsToken { get; set; }
 
     public bool Paired => DeviceId is not null && ProtectedSecret is not null;
 
@@ -44,6 +47,17 @@ public sealed class LocalSettings
             catch (CryptographicException) { return null; }
         }
         set => ProtectedSecret = value is null ? null : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
+    }
+
+    public string? VtsToken
+    {
+        get
+        {
+            if (ProtectedVtsToken is null) return null;
+            try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(ProtectedVtsToken), null, DataProtectionScope.CurrentUser)); }
+            catch (CryptographicException) { return null; }
+        }
+        set => ProtectedVtsToken = value is null ? null : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
     }
 
     public string HotkeyText =>

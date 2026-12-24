@@ -30,6 +30,9 @@ public sealed class TrayApp : ApplicationContext
     bool _pttActive;
     System.Windows.Forms.Timer? _pttTimer;
     SettingsForm? _settingsForm;
+    VtsClient? _vts;
+    CancellationTokenSource? _vtsRun;
+    readonly object _vtsLock = new();
 
     public TrayApp(bool background)
     {
@@ -93,6 +96,10 @@ public sealed class TrayApp : ApplicationContext
             pipeline.Sent += q => { Log($"Asked: {q}"); SetTip($"Asked: {q}"); };
             pipeline.Notice += n => Balloon("Stream Assistant", n);
             _shareTo = client;
+            // VTube Studio: connected only while the dashboard has it on.
+            client.SettingsChanged += s => SyncVts(client, s, cts.Token);
+            client.StateChanged += (state, _) => { if (state == ConnectionState.Connected && _vts is { } v) client.SendVtsStatusAsync(v.State, v.Model, v.Hotkeys); };
+            client.VtsTriggerReceived += t => _ = RunVtsAsync(client, t, cts.Token);
             client.StateChanged += (state, _) => { if (state == ConnectionState.Connected) FlushShared(); };
             client.StateChanged += (state, detail) => OnState(state, detail);
             client.ReplyReceived += reply =>
@@ -136,9 +143,65 @@ public sealed class TrayApp : ApplicationContext
         }
     }
 
+    void SyncVts(CompanionClient client, VoiceSettings settings, CancellationToken appStopping)
+    {
+        lock (_vtsLock)
+        {
+            if (settings.VtsEnabled && _vts is null)
+            {
+                var run = _vtsRun = CancellationTokenSource.CreateLinkedTokenSource(appStopping);
+                var vts = _vts = new VtsClient(new Uri($"ws://localhost:{_settings.VtsPort}"), () => _settings.VtsToken, token =>
+                {
+                    _settings.VtsToken = token;
+                    _settings.Save();
+                });
+                var last = VtsState.Off;
+                vts.Changed += v =>
+                {
+                    if (v.State != last)
+                    {
+                        last = v.State;
+                        Log(v.State switch
+                        {
+                            VtsState.NeedsApproval => "VTube Studio: waiting for you to click Allow in VTube Studio",
+                            VtsState.Denied => "VTube Studio: the plugin was denied. Turn it off and on again on the dashboard to ask again.",
+                            VtsState.NotRunning => "VTube Studio: not running, or its API is off (Settings > Start API)",
+                            VtsState.Connected => $"VTube Studio: connected ({v.Hotkeys.Count} hotkeys)",
+                            _ => $"VTube Studio: {v.State}",
+                        });
+                        if (v.State == VtsState.NeedsApproval) Balloon("Allow Stream Assistant in VTube Studio", "VTube Studio is asking whether to let Stream Assistant run your hotkeys.");
+                    }
+                    _ = client.SendVtsStatusAsync(v.State, v.Model, v.Hotkeys);
+                };
+                _ = vts.RunAsync(run.Token);
+            }
+            else if (!settings.VtsEnabled && _vts is not null)
+            {
+                _vtsRun?.Cancel();
+                _vts = null;
+                _vtsRun = null;
+            }
+        }
+    }
+
+    async Task RunVtsAsync(CompanionClient client, VtsTrigger trigger, CancellationToken ct)
+    {
+        // The server can only ask for hotkeys the dashboard allowed; check again here anyway.
+        var allowed = VtsClient.MayRun(client.Settings, trigger.Hotkey);
+        var ok = allowed && _vts is { } vts && await vts.TriggerAsync(trigger.Hotkey, ct);
+        Log(allowed ? $"VTube Studio: {(ok ? "ran" : "couldn't run")} {trigger.Hotkey}" : $"VTube Studio: refused {trigger.Hotkey}, it isn't on the allowed list");
+        await client.SendVtsResultAsync(trigger.RequestId, ok);
+    }
+
     void Stop()
     {
         _run?.Cancel();
+        lock (_vtsLock)
+        {
+            _vtsRun?.Cancel();
+            _vts = null;
+            _vtsRun = null;
+        }
         _run = null;
         _hotkey.Unregister();
         _mic?.Dispose();

@@ -7,6 +7,9 @@ import { type ChatContext, type ChatEvent, ChatBots, chatBots, chatbotDeps, hand
 import { eventsubTiming } from '../src/twitch/eventsub'
 import { idle as discordIdle } from '../src/discord'
 import { forgetStreamInfo } from '../src/twitch/stream'
+import { type VtsLink, resetVtsPacing, setVtsLink, vtsDeps } from '../src/vts'
+
+let realLink: VtsLink | null = null
 import * as oauth from '../src/twitch/oauth'
 import { type Client, makeUser, setupStreamer, signIn } from './helpers'
 
@@ -138,6 +141,9 @@ afterEach(() => {
   globalThis.fetch = realFetch
   Object.assign(chatbotDeps, realDeps)
   Object.assign(eventsubTiming, realTiming)
+  if (realLink) setVtsLink(realLink)
+  realLink = null
+  Object.assign(vtsDeps, { now: () => Date.now(), random: () => Math.random() })
 })
 
 /** A channel with both Twitch accounts connected and live chat turned on. */
@@ -724,4 +730,58 @@ test('raiders are shouted out only when shoutouts and raid shoutouts are both on
   // A raid delivered late, such as after a reconnect, is left alone.
   expect(await handleRaid(ctx, raid, new Date(clock - 45_000))).toBe('stale')
   expect(sent).toHaveLength(1)
+})
+
+test('VTube Studio from chat: allowed people run allowed hotkeys, and random reactions follow replies', async () => {
+  const { s, ctx } = await liveChannel()
+  resetVtsPacing()
+  const ran: string[] = []
+  let ready = true
+  realLink = setVtsLink({ ready: () => ready, run: async (_t, hotkey) => (ready ? (ran.push(hotkey), 'done') : 'offline') })
+  Object.assign(vtsDeps, { now: () => clock, random: () => 0.1 })
+
+  // Off: an explicit request says so; a bare hotkey name is just a mention.
+  expect(await handle(ctx, msg('@mybot vts spin', 'modsam', mod))).toBe('vts_command')
+  expect(sent.at(-1)!.message).toBe('VTube Studio reactions from chat are turned off.')
+  clock += 60_000
+  expect(await handle(ctx, msg('@mybot spin', 'modsam', mod))).toBe('queued')
+  expect(ran).toEqual([])
+
+  const v = schema.vtsSettings
+  await db.insert(v).values({ tenantId: s.tenantId, enabled: true, onChat: true, hotkeys: ['Spin', 'Laugh'] })
+  clock += 60_000
+  // Runs quietly: nothing posted when it worked.
+  const before = sent.length
+  expect(await handle(ctx, msg('@mybot spin!', 'modsam', mod))).toBe('vts_command')
+  expect(ran).toEqual(['Spin'])
+  expect(sent).toHaveLength(before)
+  // Viewers aren't allowed by the default rule, so it's a mention.
+  clock += 60_000
+  expect(await handle(ctx, msg('@mybot spin', 'viewer1'))).toBe('queued')
+  expect(ran).toEqual(['Spin'])
+  clock += 5_000
+  await handle(ctx, msg('@mybot vts dance', 'modsam', mod))
+  expect(sent.at(-1)!.message).toBe('No reaction by that name. Try: Spin, Laugh.')
+  ready = false
+  clock += 5_000
+  await handle(ctx, msg('@mybot vts laugh', 'modsam', mod))
+  expect(sent.at(-1)!.message).toBe('VTube Studio isn’t connected right now.')
+
+  // Random reactions: after a reply, with the set chance, then not again within the cooldown.
+  ready = true
+  await db.update(v).set({ onRandom: true, randomPct: 20, cooldownSeconds: 60 }).where(eq(v.tenantId, s.tenantId))
+  clock += 60_000
+  await handle(ctx, msg('@mybot hello', 'viewer2'))
+  await until(() => ran.length === 2)
+  expect(ran).toEqual(['Spin', 'Spin'])
+  clock += 30_000
+  await handle(ctx, msg('@mybot hello again', 'viewer3'))
+  await Bun.sleep(50)
+  expect(ran).toHaveLength(2)
+  // Above the chance, nothing happens even after the cooldown.
+  Object.assign(vtsDeps, { random: () => 0.5 })
+  clock += 60_000
+  await handle(ctx, msg('@mybot hi', 'viewer4'))
+  await Bun.sleep(50)
+  expect(ran).toHaveLength(2)
 })

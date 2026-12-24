@@ -4,7 +4,8 @@
 import { and, desc, eq, lt } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { PAIRING_TTL_MS, closeDevice, connectedDevices, newPairingCode, normalizeCode, pushSettings, voiceSettings } from '../companion'
+import { PAIRING_TTL_MS, closeDevice, connectedDevices, newPairingCode, normalizeCode, pushSettings, voiceSettings, vtsStatuses } from '../companion'
+import { vtsSettings } from '../vts'
 import { db, schema } from '../db'
 import { ELEVENLABS, ElevenLabsError, elevenLabsKey, listVoices } from '../elevenlabs'
 import { type AppEnv, HttpError, allowedTo, anyAllowed, anyMember, audit, clientIp, ownerOnly, parseBody } from '../http'
@@ -37,6 +38,31 @@ const SettingsBody = z.object({
   voice_id: z.string().regex(/^[A-Za-z0-9]{1,64}$/).optional(),
 })
 const KeyBody = z.object({ api_key: z.string().trim().min(10).max(200) })
+const VtsBody = z.object({
+  enabled: z.boolean(),
+  on_ai: z.boolean(),
+  on_voice: z.boolean(),
+  on_random: z.boolean(),
+  on_chat: z.boolean(),
+  hotkeys: z.array(z.string().trim().min(1).max(64)).max(50),
+  random_pct: z.number().int().min(1).max(100),
+  cooldown_seconds: z.number().int().min(5).max(3600),
+})
+
+/** The VTube Studio settings as the dashboard shows them. */
+async function vtsView(tenantId: string) {
+  const s = await vtsSettings(tenantId)
+  return {
+    enabled: s.enabled,
+    on_ai: s.onAi,
+    on_voice: s.onVoice,
+    on_random: s.onRandom,
+    on_chat: s.onChat,
+    hotkeys: s.hotkeys,
+    random_pct: s.randomPct,
+    cooldown_seconds: s.cooldownSeconds,
+  }
+}
 const PairBody = z.object({ code: z.string().max(20), name: z.string().trim().min(1).max(64) })
 
 /** Routes under /api/tenants/:tenantId/voice. */
@@ -45,11 +71,36 @@ export const voiceRoutes = new Hono<AppEnv>()
     const { tenantId } = c.get('access')
     const devices = await db.select().from(dev).where(eq(dev.tenantId, tenantId)).orderBy(desc(dev.createdAt))
     const online = connectedDevices(tenantId)
+    const vts = vtsStatuses(tenantId)
     return c.json({
       settings: await voiceSettings(tenantId),
       elevenlabs: await keyStatus(tenantId),
-      devices: devices.map((d) => ({ id: d.id, name: d.name, connected: online.has(d.id), last_seen_at: d.lastSeenAt, created_at: d.createdAt })),
+      vts: await vtsView(tenantId),
+      devices: devices.map((d) => ({ id: d.id, name: d.name, connected: online.has(d.id), vts: vts.get(d.id) ?? null, last_seen_at: d.lastSeenAt, created_at: d.createdAt })),
     })
+  })
+
+  .put('/vts', allowedTo('live_chat'), async (c) => {
+    const body = await parseBody(c, VtsBody)
+    const { tenantId } = c.get('access')
+    const values = {
+      enabled: body.enabled,
+      onAi: body.on_ai,
+      onVoice: body.on_voice,
+      onRandom: body.on_random,
+      onChat: body.on_chat,
+      hotkeys: [...new Set(body.hotkeys)],
+      randomPct: body.random_pct,
+      cooldownSeconds: body.cooldown_seconds,
+      updatedAt: new Date(),
+    }
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.vtsSettings).values({ tenantId, ...values }).onConflictDoUpdate({ target: schema.vtsSettings.tenantId, set: values })
+      await audit(tx, 'voice.vts_settings_changed', { actorUserId: c.get('auth').user.id, tenantId, ip: clientIp(c), details: body })
+    })
+    // The app connects to VTube Studio, or lets go of it, and learns the new allowed list.
+    await pushSettings(tenantId)
+    return c.json(await vtsView(tenantId))
   })
 
   .put('/', allowedTo('live_chat'), async (c) => {

@@ -336,6 +336,7 @@ const COMMAND_INFO: Record<Command, { name: string; example: (bot: string) => st
   category: { name: 'Change the category', example: (bot) => `@${bot} category Just Chatting` },
   clip: { name: 'Make a clip', example: (bot) => `@${bot} clip` },
   shoutout: { name: 'Shout out a channel', example: (bot) => `@${bot} shoutout @friend` },
+  vts: { name: 'VTube Studio reaction', example: (bot) => `@${bot} vts Spin` },
 }
 
 const selectClass =

@@ -15,6 +15,7 @@ import { EVENTSUB_URL, EventSubSocket, type Metadata, type SocketState } from '.
 import * as oauth from './oauth'
 import { type ChatRule, type Command, type RolePeople, allowedBy, ruleFor } from '../permissions'
 import { forgetStreamInfo, streamInfo } from './stream'
+import { afterReply, matchHotkey, react, reactionsFor, vtsProblem, vtsSettings } from '../vts'
 
 /** Messages older than this when they would be answered are left alone. */
 export const STALE_MS = 30_000
@@ -51,6 +52,7 @@ export type Decision =
   | 'stored' // kept as context, no reply
   | 'queued'
   | 'stream_command' // the streamer or a mod changed (or asked for) the title or category
+  | 'vts_command' // someone allowed asked for a VTube Studio reaction
 
 /** Per-channel pacing. In memory: the bot runs in one server instance. */
 interface Pace {
@@ -321,6 +323,27 @@ async function answerStreamCommand(ctx: ChatContext, e: ChatEvent, cmd: StreamCo
   await postBotMessage(ctx, text, e.message_id)
 }
 
+/**
+ * "@bot vts Spin", or "@bot spin" when chat reactions are on and Spin is an allowed hotkey.
+ * Null when the message isn't one; hotkey is null for an explicit "vts" naming no allowed hotkey.
+ */
+async function parseVtsCommand(ctx: ChatContext, text: string): Promise<{ hotkey: string | null; hotkeys: string[] } | null> {
+  const m = /^@(\w+)[,:]?\s+([\s\S]*)$/i.exec(text.trim())
+  if (!m || m[1]!.toLowerCase() !== ctx.botLogin.toLowerCase()) return null
+  const s = await vtsSettings(ctx.tenantId)
+  const explicit = /^vts\b[,:!.]?\s*([\s\S]*)$/i.exec(m[2]!)
+  if (explicit) return { hotkey: matchHotkey(s.hotkeys, explicit[1]!), hotkeys: s.hotkeys }
+  if (!s.enabled || !s.onChat) return null
+  const hotkey = matchHotkey(s.hotkeys, m[2]!)
+  return hotkey ? { hotkey, hotkeys: s.hotkeys } : null
+}
+
+/** Runs a reaction asked for in chat. Says something only when it didn't run. */
+async function answerVtsCommand(ctx: ChatContext, e: ChatEvent, cmd: { hotkey: string | null; hotkeys: string[] }) {
+  const problem = vtsProblem(await react(ctx.tenantId, cmd.hotkey ?? '', 'chat'), cmd.hotkeys)
+  if (problem) await postBotMessage(ctx, problem, e.message_id)
+}
+
 /** The parts of a channel.raid event the bot uses. */
 export interface RaidEvent {
   from_broadcaster_user_id: string
@@ -389,6 +412,10 @@ export async function handleChatMessage(ctx: ChatContext, e: ChatEvent, sentAt: 
   if (command && (await allows(ctx, e, ruleFor(settings.access, command.kind as Command)))) {
     return { decision: 'stream_command', done: answerStreamCommand(ctx, e, command) }
   }
+  const vts = partner ? null : await parseVtsCommand(ctx, text)
+  if (vts && (await allows(ctx, e, ruleFor(settings.access, 'vts')))) {
+    return { decision: 'vts_command', done: answerVtsCommand(ctx, e, vts) }
+  }
   if (!settings.enabled || (settings.pausedUntil && settings.pausedUntil.getTime() > now)) return { decision: 'stored' }
   // The streamer can limit replies to subscribers, VIPs, or moderators. Others stay context.
   if (!(await allows(ctx, e, ruleFor(settings.access, 'replies')))) return { decision: 'stored' }
@@ -434,6 +461,7 @@ async function deliverReply(ctx: ChatContext, e: ChatEvent, incoming: { id: stri
     source: 'twitch_chat',
     isSimulated: false,
     incoming,
+    reactions: await reactionsFor(ctx.tenantId),
   })
   if (!outcome.reply || !outcome.replyMessageId) {
     if (outcome.error) log.warn('No chat reply', { tenant_id: ctx.tenantId, event: 'chat.no_reply', reason: outcome.error })
@@ -447,6 +475,7 @@ async function deliverReply(ctx: ChatContext, e: ChatEvent, incoming: { id: stri
     const text = partner ? `@${e.chatter_user_login} ${outcome.reply}`.slice(0, 500) : outcome.reply
     const result = await sendChatMessage(token, ctx.broadcasterId, ctx.botId, text, mentioned && !partner ? e.message_id : undefined)
     pace.lastSentAt = chatbotDeps.now()
+    if (result.sent) void afterReply(ctx.tenantId, outcome.reaction)
     if (result.sent) await db.update(m).set({ externalId: result.messageId }).where(eq(m.id, outcome.replyMessageId))
     else await db.update(m).set({ deliveryError: result.reason }).where(eq(m.id, outcome.replyMessageId))
   } catch (err) {

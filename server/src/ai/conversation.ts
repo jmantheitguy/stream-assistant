@@ -6,7 +6,7 @@ import { log } from '../log'
 import { type GenerateRequest, type GenerateResult, ProviderError, type Usage, emptyUsage } from './base'
 import * as budget from './budget'
 import { type Price, PriceMissing, estimateTokens, fromMicros, getPrice, usageCost, worstCaseCost } from './pricing'
-import { TWITCH_MESSAGE_LIMIT, type ChatLine, buildDeveloperPrompt, buildMessages, findProhibited, looksLikeCode } from './prompt'
+import { TWITCH_MESSAGE_LIMIT, type ChatLine, buildDeveloperPrompt, buildMessages, findProhibited, looksLikeCode, takeReaction } from './prompt'
 import { streamInfo } from '../twitch/stream'
 import { ProviderUnavailable, getProvider, resolveApiKey } from './registry'
 
@@ -21,6 +21,8 @@ export interface ReplyOutcome {
   error: string | null
   request: AIRequestRow | null
   newBudgetAlerts: number[]
+  /** The VTube Studio reaction the AI picked from the ones it was offered, if any. */
+  reaction: string | null
 }
 
 /** Exposed so tests can skip the backoff. */
@@ -47,6 +49,8 @@ export async function replyToChat(input: {
   priority?: budget.Priority
   /** The incoming message, when the caller already stored it (live chat stores every message). */
   incoming?: { id: string; createdAt: Date }
+  /** VTube Studio reactions the AI may pick one of for this reply. */
+  reactions?: string[]
 }): Promise<ReplyOutcome> {
   const { tenantId, author, text, isSimulated } = input
   const [personality] = await db.select().from(schema.personalities).where(eq(schema.personalities.tenantId, tenantId))
@@ -64,17 +68,19 @@ export async function replyToChat(input: {
     error: null,
     request: null,
     newBudgetAlerts: [],
+    reaction: null,
   }
 
-  const developerPrompt = buildDeveloperPrompt(personality)
+  const reactions = input.reactions ?? []
+  const developerPrompt = buildDeveloperPrompt(personality, reactions.length > 0)
   let lines = await history(tenantId, incoming!.createdAt, ai.contextMessages, isSimulated)
   // The playground gets it too, so test replies match what chat would see.
   const stream = await streamInfo(tenantId)
-  let messages = buildMessages(lines, author, text, stream)
+  let messages = buildMessages(lines, author, text, stream, undefined, reactions)
   // Drop the oldest context until the estimate fits the configured input ceiling.
   while (lines.length && estimateTokens(developerPrompt + messages[0]!.content) > ai.maxInputTokens) {
     lines = lines.slice(1)
-    messages = buildMessages(lines, author, text, stream)
+    messages = buildMessages(lines, author, text, stream, undefined, reactions)
   }
   const inputEstimate = estimateTokens(developerPrompt + messages[0]!.content)
   if (inputEstimate > ai.maxInputTokens) {
@@ -173,12 +179,16 @@ export async function replyToChat(input: {
   if (result) {
     billed += usageCost(result.usage, prices.get(`${provider}/${model}`)!)
     addUsage(used, result.usage)
-    const textOut = result.text.slice(0, TWITCH_MESSAGE_LIMIT).trim()
+    // A reaction tag is taken off before anything checks or posts the text.
+    const picked = takeReaction(result.text, reactions)
+    outcome.reaction = picked.reaction
+    const textOut = picked.text.slice(0, TWITCH_MESSAGE_LIMIT).trim()
     const banned = findProhibited(textOut, personality.prohibitedPhrases)
     if (!textOut) outcome.withheldReason = `The model returned no text (${result.incompleteReason || 'empty reply'})`
     else if (banned) outcome.withheldReason = `Reply contained the prohibited phrase '${banned}'`
     else if (looksLikeCode(textOut)) outcome.withheldReason = 'Reply contained code, which Stream Assistant never posts'
     else reply = { text: textOut }
+    if (!reply) outcome.reaction = null
   } else {
     outcome.error = lastError
   }

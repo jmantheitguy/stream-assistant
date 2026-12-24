@@ -436,6 +436,28 @@ export const voiceSettings = pgTable('voice_settings', {
   updatedAt: ts('updated_at').notNull().defaultNow(),
 })
 
+/**
+ * VTube Studio reactions, run by the companion app on the streamer's PC. Everything starts off.
+ * Only hotkeys listed here are ever triggered, and the app checks the list again before it does.
+ */
+export const vtsSettings = pgTable('vts_settings', {
+  tenantId: tenantFk().primaryKey(),
+  enabled: boolean('enabled').notNull().default(false),
+  // What may trigger a reaction: the AI picking one for its reply, the streamer asking by
+  // voice, a random chance after a reply, and people allowed by the chat rule for "vts".
+  onAi: boolean('on_ai').notNull().default(false),
+  onVoice: boolean('on_voice').notNull().default(false),
+  onRandom: boolean('on_random').notNull().default(false),
+  onChat: boolean('on_chat').notNull().default(false),
+  // VTube Studio hotkey names, as the app reported them.
+  hotkeys: jsonb('hotkeys').$type<string[]>().notNull().default([]),
+  // Chance, in percent, of a random reaction after a reply.
+  randomPct: integer('random_pct').notNull().default(10),
+  // Minimum gap between reactions the AI or chance started.
+  cooldownSeconds: integer('cooldown_seconds').notNull().default(60),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+})
+
 /** A paired Windows companion. The app keeps the secret; only its hash is stored here. */
 export const companionDevices = pgTable(
   'companion_devices',
